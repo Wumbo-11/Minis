@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">SDM</string>
-    <string name="accessibility_service_label">SDM Smart Link Catcher</string>
-    <string name="accessibility_service_desc">Detects copied or clicked download links in browsers to instantly open the Floating SDM card.</string>
-    <string name="tile_label">Catch SDM Link</string>
-    <string name="tile_open_label">Open SDM</string>
+    <string name="app_name">Minis</string>
+    <string name="accessibility_service_label">Minis Smart Link Catcher</string>
+    <string name="accessibility_service_desc">Detects copied or clicked download links in browsers to instantly open the Floating Minis card.</string>
+    <string name="tile_label">Catch Minis Link</string>
+    <string name="tile_open_label">Open Minis</string>
 </resources>

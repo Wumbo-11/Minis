@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "SDM"
+rootProject.name = "Minis"
 include(":app")

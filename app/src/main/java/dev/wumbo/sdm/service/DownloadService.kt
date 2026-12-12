@@ -155,12 +155,12 @@ class DownloadService : Service() {
         )
 
         val title = when {
-            running.isEmpty() -> "SDM Ready"
+            running.isEmpty() -> "Minis Ready"
             running.size == 1 -> running.first().fileName
             else -> "${running.size} active downloads"
         }
         val text = if (running.isEmpty()) {
-            "Tap to open SDM"
+            "Tap to open Minis"
         } else {
             val totalSpeed = running.sumOf { it.speedBytesPerSec }
             val first = running.first()

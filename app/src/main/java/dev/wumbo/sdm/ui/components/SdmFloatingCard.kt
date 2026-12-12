@@ -276,7 +276,7 @@ fun SdmFloatingCard(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = if (radarItems.isNotEmpty()) "SDM ${radarItems.size}" else "SDM",
+                            text = if (radarItems.isNotEmpty()) "Minis ${radarItems.size}" else "Minis",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = if (sdmSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer

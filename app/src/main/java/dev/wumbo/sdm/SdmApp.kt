@@ -23,7 +23,7 @@ class SdmApp : Application() {
                 "Active Downloads",
                 NotificationManager.IMPORTANCE_MIN
             ).apply {
-                description = "Shows SDM background download progress"
+                description = "Shows Minis background download progress"
                 setShowBadge(false)
             }
             val doneChannel = NotificationChannel(
