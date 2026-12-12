@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/minis-banner.jpg" alt="Minis — Floating Multi-Thread Downloader & AdBlock Browser" width="100%" />
+</p>
+
 # ⚡ Minis
 
 [![Latest Release](https://img.shields.io/github/v/release/Wumbo-11/Minis?style=for-the-badge&color=2563EB)](https://github.com/Wumbo-11/Minis/releases/latest)
