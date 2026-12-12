@@ -1,6 +1,8 @@
 package dev.wumbo.sdm.engine
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import dev.wumbo.sdm.data.DownloadState
 import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.DownloadTask
@@ -59,7 +61,25 @@ object Aria2Engine {
 
     fun isRunning(taskId: Long): Boolean = activeRuns.containsKey(taskId)
 
-    private fun workDir(ctx: Context, id: Long): File = File(ctx.cacheDir, "aria2_$id")
+    private fun workDir(ctx: Context, id: Long): File {
+        val persistent = File(ctx.filesDir, "work/aria2_$id")
+        val legacy = File(ctx.cacheDir, "aria2_$id")
+        if (!persistent.exists() && legacy.exists()) {
+            runCatching {
+                persistent.parentFile?.mkdirs()
+                legacy.renameTo(persistent)
+            }
+        }
+        return persistent
+    }
+
+    private fun isOnWifi(ctx: Context): Boolean {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
 
     fun pause(taskId: Long) {
         activeRuns.remove(taskId)?.let { run ->
@@ -204,11 +224,22 @@ object Aria2Engine {
         val outFile = File(dir, resolvedName)
 
         val settings = SdmPrefs.settings.value
+        if (settings.wifiOnly && !isOnWifi(ctx)) {
+            DownloadStore.updateTask(initialTask.id) {
+                it.copy(
+                    state = DownloadState.PAUSED,
+                    speedBytesPerSec = 0.0,
+                    activeConnections = 0,
+                    error = "Waiting for Wi-Fi (Wi-Fi Only enabled)"
+                )
+            }
+            return
+        }
         val wantSplit = settings.threads.coerceIn(4, 32)
         val perServer = wantSplit.coerceIn(1, 16)
         val ua = initialTask.userAgent.ifBlank { DEFAULT_UA }
 
-        DownloadStore.updateTask(initialTask.id, persist = false) {
+        DownloadStore.updateTask(initialTask.id, persist = true) {
             it.copy(
                 finalUrl = probe.finalUrl,
                 fileName = resolvedName,
@@ -227,16 +258,21 @@ object Aria2Engine {
             "--rpc-secret=${run.secret}",
             "--max-connection-per-server=$perServer",
             "--split=$wantSplit",
-            "--min-split-size=1M",
+            "--min-split-size=512K",
+            "--stream-piece-selector=geom",
+            "--disk-cache=16M",
             "--file-allocation=none",
             "--continue=true",
             "--allow-overwrite=true",
             "--auto-file-renaming=false",
-            "--auto-save-interval=3",
+            "--auto-save-interval=2",
             "--check-certificate=false",
             "--content-disposition-default-utf8=true",
-            "--max-tries=5",
-            "--retry-wait=1",
+            "--enable-http-pipelining=true",
+            "--reuse-uri=true",
+            "--async-dns=false",
+            "--max-tries=0",
+            "--retry-wait=2",
             "--connect-timeout=15",
             "--timeout=30",
             "--summary-interval=0",
@@ -286,7 +322,7 @@ object Aria2Engine {
             .put("continue", "true")
             .put("max-connection-per-server", perServer.toString())
             .put("split", wantSplit.toString())
-            .put("min-split-size", "1M")
+            .put("min-split-size", "512K")
             .put("bt-stop-timeout", "120")
             .put("seed-time", "0")
         val hasRealName = !isMagnet && resolvedName.contains('.')
@@ -305,6 +341,7 @@ object Aria2Engine {
         run.gid = gid
 
         var lastUiPush = 0L
+        var lastDiskPersist = System.currentTimeMillis()
         var finishedStatus = ""
         var errorMessage = ""
 
@@ -340,9 +377,11 @@ object Aria2Engine {
                 val now = System.currentTimeMillis()
                 if (now - lastUiPush >= 400L) {
                     lastUiPush = now
+                    val shouldPersist = (now - lastDiskPersist >= 3000L)
+                    if (shouldPersist) lastDiskPersist = now
                     val livePath = statusResp.optJSONArray("files")?.optJSONObject(0)?.optString("path").orEmpty()
                     val liveName = if (livePath.isNotBlank()) File(livePath).name else ""
-                    DownloadStore.updateTask(initialTask.id, persist = false) {
+                    DownloadStore.updateTask(initialTask.id, persist = shouldPersist) {
                         it.copy(
                             fileName = if (liveName.isNotBlank() && (!it.fileName.contains('.') || it.fileName == "download")) liveName else it.fileName,
                             downloadedBytes = completed,

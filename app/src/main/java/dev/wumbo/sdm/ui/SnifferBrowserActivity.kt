@@ -302,11 +302,64 @@ class BrowserController {
     fun grabMedia() = onGrabMedia()
 }
 
-private data class BrowserTabItem(
+data class BrowserTabItem(
     val id: Long,
     val url: String,
     val title: String
 )
+
+/**
+ * Process-scoped persistent session store for the embedded SDM browser & floating window size.
+ * Survives overlay minimize/restore and HorizontalPager tab switches without reloading to Google
+ * or destroying active WebViews (fixes blank search & reset-on-minimize bugs).
+ */
+object BrowserSessionStore {
+    val tabs = mutableStateListOf<BrowserTabItem>()
+    var activeTabIndex by mutableIntStateOf(0)
+    var nextTabId = 2
+    val webViews = HashMap<Long, WebView>()
+
+    var browserHeightDp by androidx.compose.runtime.mutableFloatStateOf(390f)
+    var isBrowserFullScreen by mutableStateOf(false)
+    var otherTabsDeltaDp by androidx.compose.runtime.mutableFloatStateOf(0f)
+
+    fun ensureInitialized(initialUrl: String) {
+        if (tabs.isEmpty()) {
+            tabs.add(BrowserTabItem(1L, initialUrl, "Tab 1"))
+            activeTabIndex = 0
+        }
+    }
+
+    fun addTab(url: String): BrowserTabItem {
+        val id = nextTabId++.toLong()
+        val item = BrowserTabItem(id, url, "Tab ${tabs.size + 1}")
+        tabs.add(item)
+        activeTabIndex = tabs.lastIndex
+        return item
+    }
+
+    fun closeTab(index: Int) {
+        if (tabs.size <= 1 || index !in tabs.indices) return
+        val removed = tabs.removeAt(index)
+        webViews.remove(removed.id)?.let { wv ->
+            runCatching {
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.stopLoading()
+                wv.destroy()
+            }
+        }
+        if (activeTabIndex >= tabs.size) {
+            activeTabIndex = tabs.lastIndex
+        }
+    }
+
+    fun updateTabById(tabId: Long, transform: (BrowserTabItem) -> BrowserTabItem) {
+        val idx = tabs.indexOfFirst { it.id == tabId }
+        if (idx >= 0) {
+            tabs[idx] = transform(tabs[idx])
+        }
+    }
+}
 
 private const val SMART_DARK_ON_JS = """
 (function(){
@@ -362,9 +415,11 @@ private fun applyNativeWebDarkMode(wv: WebView, enabled: Boolean): Boolean {
                 if (enabled) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF
             )
             if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
+                // Use USER_AGENT_DARKENING_ONLY so Android 9 (where system uiMode is always Light)
+                // still darkens Google and all light web pages natively via Chromium Skia.
                 WebSettingsCompat.setForceDarkStrategy(
                     wv.settings,
-                    WebSettingsCompat.DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING
+                    WebSettingsCompat.DARK_STRATEGY_USER_AGENT_DARKENING_ONLY
                 )
             }
             nativeHandled = true
@@ -404,19 +459,21 @@ fun EmbeddedSnifferBrowser(
     val webDarkEnabled = isDarkTheme && sdmSettings.webDarkMode
 
     val homepage = remember { SdmPrefs.settings.value.browserHomepage.ifBlank { "https://www.google.com" } }
-    val tabs = remember { mutableStateListOf(BrowserTabItem(1L, initialUrl, "Tab 1")) }
-    var activeTabIndex by remember { mutableIntStateOf(0) }
-    var nextTabId by remember { mutableIntStateOf(2) }
-    val activeTab = tabs.getOrElse(activeTabIndex) { tabs.first() }
+    BrowserSessionStore.ensureInitialized(initialUrl)
+    val tabs = BrowserSessionStore.tabs
+    val activeTabIndex = BrowserSessionStore.activeTabIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+    val activeTab = tabs[activeTabIndex]
 
     var urlInput by remember(activeTab.id) { mutableStateOf(activeTab.url) }
     var currentPageUrl by remember(activeTab.id) { mutableStateOf(activeTab.url) }
     var progress by remember { mutableIntStateOf(0) }
     var loadError by remember { mutableStateOf("") }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewRef by remember(activeTab.id) { mutableStateOf(BrowserSessionStore.webViews[activeTab.id]) }
 
     val mobileUa = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
     val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+
+    fun activeWebView(): WebView? = BrowserSessionStore.webViews[activeTab.id] ?: webViewRef
 
     fun applyViewportMode(wv: WebView, desktop: Boolean) {
         controller.isDesktopMode = desktop
@@ -429,8 +486,8 @@ fun EmbeddedSnifferBrowser(
         Toast.makeText(ctx, if (desktop) "Desktop Mode (PC)" else "Mobile Mode", Toast.LENGTH_SHORT).show()
     }
 
-    LaunchedEffect(webDarkEnabled, webViewRef) {
-        val wv = webViewRef ?: return@LaunchedEffect
+    LaunchedEffect(webDarkEnabled, webViewRef, activeTab.id) {
+        val wv = activeWebView() ?: return@LaunchedEffect
         val nativeHandled = applyNativeWebDarkMode(wv, webDarkEnabled)
         if (!nativeHandled) {
             wv.evaluateJavascript(if (webDarkEnabled) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
@@ -440,26 +497,24 @@ fun EmbeddedSnifferBrowser(
     }
 
     controller.onToggleDesktop = {
-        webViewRef?.let { applyViewportMode(it, !controller.isDesktopMode) }
+        activeWebView()?.let { applyViewportMode(it, !controller.isDesktopMode) }
     }
     controller.onReload = {
-        webViewRef?.reload()
+        activeWebView()?.reload()
     }
     controller.onAddTab = {
-        val id = nextTabId++.toLong()
-        tabs.add(BrowserTabItem(id, homepage, "Tab ${tabs.size + 1}"))
-        activeTabIndex = tabs.lastIndex
+        BrowserSessionStore.addTab(homepage)
         controller.showTabsStrip = true
     }
     controller.onGrabMedia = {
-        webViewRef?.evaluateJavascript(GRAB_MEDIA_JS) { raw ->
+        activeWebView()?.evaluateJavascript(GRAB_MEDIA_JS) { raw ->
             val lines = raw?.trim('"')?.split("\\n").orEmpty()
             var added = 0
             for (u in lines) {
                 if (LinkCatcher.looksDownloadable(u)) {
                     val cookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl) }.getOrNull().orEmpty()
                     val name = Uri.parse(u).lastPathSegment?.takeIf { it.isNotBlank() } ?: "media"
-                    RadarStore.add(RadarItem(u, name, "Grab", cookie, currentPageUrl, webViewRef?.settings?.userAgentString ?: mobileUa))
+                    RadarStore.add(RadarItem(u, name, "Grab", cookie, currentPageUrl, activeWebView()?.settings?.userAgentString ?: mobileUa))
                     added++
                 }
             }
@@ -467,15 +522,9 @@ fun EmbeddedSnifferBrowser(
         }
     }
 
-    DisposableEffect(activeTab.id) {
-        onDispose {
-            runCatching { webViewRef?.destroy() }
-            webViewRef = null
-        }
-    }
-
     fun navigateTo(raw: String) {
         val trimmed = raw.trim()
+        if (trimmed.isBlank()) return
         val target = when {
             trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
             trimmed.contains('.') && !trimmed.contains(' ') -> "https://$trimmed"
@@ -483,8 +532,9 @@ fun EmbeddedSnifferBrowser(
         }
         loadError = ""
         urlInput = target
-        tabs[activeTabIndex] = activeTab.copy(url = target)
-        webViewRef?.loadUrl(target)
+        currentPageUrl = target
+        BrowserSessionStore.updateTabById(activeTab.id) { it.copy(url = target) }
+        activeWebView()?.loadUrl(target)
     }
 
     fun triggerDownload(url: String, cookie: String = "", referer: String = "", ua: String = "") {
@@ -509,7 +559,7 @@ fun EmbeddedSnifferBrowser(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         IconButton(
-                            onClick = { if (webViewRef?.canGoBack() == true) webViewRef?.goBack() },
+                            onClick = { if (activeWebView()?.canGoBack() == true) activeWebView()?.goBack() },
                             modifier = Modifier.size(32.dp)
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(18.dp))
@@ -584,7 +634,7 @@ fun EmbeddedSnifferBrowser(
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                    modifier = Modifier.clickable { activeTabIndex = idx }
+                                    modifier = Modifier.clickable { BrowserSessionStore.activeTabIndex = idx }
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -601,15 +651,10 @@ fun EmbeddedSnifferBrowser(
                                         if (tabs.size > 1) {
                                             Icon(
                                                 Icons.Rounded.Close,
-                                                contentDescription = "Tutup Tab",
+                                                contentDescription = "Close Tab",
                                                 modifier = Modifier
                                                     .size(14.dp)
-                                                    .clickable {
-                                                        tabs.removeAt(idx)
-                                                        if (activeTabIndex >= tabs.size) {
-                                                            activeTabIndex = tabs.lastIndex
-                                                        }
-                                                    },
+                                                    .clickable { BrowserSessionStore.closeTab(idx) },
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
@@ -692,16 +737,6 @@ fun EmbeddedSnifferBrowser(
                         }
                     }
 
-                    if (progress in 1..99) {
-                        LinearProgressIndicator(
-                            progress = { progress / 100f },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(50))
-                        )
-                    }
-
                     if (loadError.isNotBlank()) {
                         Text(
                             text = loadError,
@@ -712,7 +747,7 @@ fun EmbeddedSnifferBrowser(
                         )
                     }
 
-                    // Clean Embedded WebView (safe in real Activity context)
+                    // Clean Embedded WebView (reuses persistent WebView instance per tabId so minimize/tab-switch never resets or blanks)
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -720,10 +755,19 @@ fun EmbeddedSnifferBrowser(
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                     ) {
-                        androidx.compose.runtime.key(activeTab.id) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                        val tabId = activeTab.id
+                        androidx.compose.runtime.key(tabId) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { context ->
+                                val existing = BrowserSessionStore.webViews[tabId]
+                                if (existing != null) {
+                                    (existing.parent as? ViewGroup)?.removeView(existing)
+                                    applyNativeWebDarkMode(existing, webDarkEnabled)
+                                    webViewRef = existing
+                                    return@AndroidView existing
+                                }
                                 WebView(context).apply {
                                     layoutParams = ViewGroup.LayoutParams(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -918,8 +962,8 @@ fun EmbeddedSnifferBrowser(
                                                 val title = view?.title?.takeIf { it.isNotBlank() }
                                                     ?: runCatching { Uri.parse(url).host }.getOrNull()
                                                     ?: "Tab"
-                                                if (activeTabIndex in tabs.indices) {
-                                                    tabs[activeTabIndex] = tabs[activeTabIndex].copy(url = url, title = title)
+                                                BrowserSessionStore.updateTabById(tabId) {
+                                                    it.copy(url = url, title = title)
                                                 }
                                             }
                                             view?.evaluateJavascript(AdBlockEngine.COSMETIC_JS, null)
@@ -943,11 +987,22 @@ fun EmbeddedSnifferBrowser(
                                         triggerDownload(dlUrl, cookie, currentPageUrl, userAgent ?: ua)
                                     }
 
+                                    BrowserSessionStore.webViews[tabId] = this
                                     loadUrl(activeTab.url)
                                     webViewRef = this
                                 }
                             }
                         )
+                        }
+                        if (progress in 5..95) {
+                            LinearProgressIndicator(
+                                progress = { progress / 100f },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp)
+                                    .align(Alignment.TopCenter)
+                            )
+                        }
                         }
                     }
     }

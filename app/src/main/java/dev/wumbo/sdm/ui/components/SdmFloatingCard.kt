@@ -76,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -104,6 +105,7 @@ import dev.wumbo.sdm.data.rememberSdmStrings
 import dev.wumbo.sdm.overlay.openDownloadedFile
 import dev.wumbo.sdm.service.DownloadService
 import dev.wumbo.sdm.ui.BrowserController
+import dev.wumbo.sdm.ui.BrowserSessionStore
 import dev.wumbo.sdm.ui.CookieGrabberActivity
 import dev.wumbo.sdm.ui.EmbeddedSnifferBrowser
 import kotlinx.coroutines.launch
@@ -136,15 +138,15 @@ fun SdmFloatingCard(
     var showAddBar by remember { mutableStateOf(false) }
     var showBrowserTools by remember { mutableStateOf(false) }
     val browserController = remember { BrowserController() }
-    var browserMounted by remember { mutableStateOf(pagerState.currentPage == 0) }
-    var isBrowserFullScreen by remember { mutableStateOf(false) }
+    var browserMounted by remember { mutableStateOf(pagerState.currentPage == 0 || BrowserSessionStore.webViews.isNotEmpty()) }
     var isResizing by remember { mutableStateOf(false) }
 
     val density = LocalDensity.current.density
     val screenHeightDp = LocalConfiguration.current.screenHeightDp.toFloat().coerceAtLeast(560f)
     val maxBrowserHeightDp = (screenHeightDp - 104f).coerceAtLeast(460f)
-    var browserHeightDp by remember { mutableFloatStateOf(390f) }
-    var otherTabsDeltaDp by remember { mutableFloatStateOf(0f) }
+    val isBrowserFullScreen = BrowserSessionStore.isBrowserFullScreen
+    val browserHeightDp = BrowserSessionStore.browserHeightDp
+    val otherTabsDeltaDp = BrowserSessionStore.otherTabsDeltaDp
 
     LaunchedEffect(desiredTab) {
         if (pagerState.currentPage != desiredTab) {
@@ -375,7 +377,7 @@ fun SdmFloatingCard(
                 ) {
                     val toolChips = listOf(
                         (if (isBrowserFullScreen) s.exitFullBtn else s.fullScreenBtn) to {
-                            isBrowserFullScreen = !isBrowserFullScreen
+                            BrowserSessionStore.isBrowserFullScreen = !BrowserSessionStore.isBrowserFullScreen
                         },
                         (if (browserController.isDesktopMode) s.modePc else s.modeMobile) to {
                             browserController.toggleDesktopMode()
@@ -422,11 +424,11 @@ fun SdmFloatingCard(
                 state = pagerState,
                 beyondViewportPageCount = 0,
                 verticalAlignment = Alignment.Top,
-                modifier = if (activeFullScreen) {
+                modifier = (if (activeFullScreen) {
                     Modifier.fillMaxWidth().weight(1f)
                 } else {
                     Modifier.fillMaxWidth().height(effectivePagerHeight)
-                }
+                }).clipToBounds()
             ) { page ->
                 when (page) {
                     0 -> if (browserMounted) {
@@ -455,7 +457,7 @@ fun SdmFloatingCard(
                         detectTapGestures(
                             onDoubleTap = {
                                 if (pagerState.settledPage == 0) {
-                                    isBrowserFullScreen = !isBrowserFullScreen
+                                    BrowserSessionStore.isBrowserFullScreen = !BrowserSessionStore.isBrowserFullScreen
                                 }
                             }
                         )
@@ -464,15 +466,15 @@ fun SdmFloatingCard(
                         detectVerticalDragGestures(
                             onDragStart = {
                                 isResizing = true
-                                if (isBrowserFullScreen && pagerState.settledPage == 0) {
-                                    browserHeightDp = maxBrowserHeightDp
-                                    isBrowserFullScreen = false
+                                if (BrowserSessionStore.isBrowserFullScreen && pagerState.settledPage == 0) {
+                                    BrowserSessionStore.browserHeightDp = maxBrowserHeightDp
+                                    BrowserSessionStore.isBrowserFullScreen = false
                                 }
                             },
                             onDragEnd = {
                                 isResizing = false
-                                if (pagerState.settledPage == 0 && browserHeightDp >= maxBrowserHeightDp * 0.94f) {
-                                    isBrowserFullScreen = true
+                                if (pagerState.settledPage == 0 && BrowserSessionStore.browserHeightDp >= maxBrowserHeightDp * 0.94f) {
+                                    BrowserSessionStore.isBrowserFullScreen = true
                                 }
                             },
                             onDragCancel = {
@@ -482,11 +484,11 @@ fun SdmFloatingCard(
                                 change.consume()
                                 val deltaDp = dragAmount / density
                                 if (pagerState.settledPage == 0) {
-                                    browserHeightDp = (browserHeightDp + deltaDp).coerceIn(200f, maxBrowserHeightDp)
-                                    val totalCardPx = ((browserHeightDp + 96f) * density).roundToInt()
+                                    BrowserSessionStore.browserHeightDp = (BrowserSessionStore.browserHeightDp + deltaDp).coerceIn(200f, maxBrowserHeightDp)
+                                    val totalCardPx = ((BrowserSessionStore.browserHeightDp + 96f) * density).roundToInt()
                                     onEnsureFitsHeight(totalCardPx)
                                 } else {
-                                    otherTabsDeltaDp = (otherTabsDeltaDp + deltaDp).coerceIn(-120f, 260f)
+                                    BrowserSessionStore.otherTabsDeltaDp = (BrowserSessionStore.otherTabsDeltaDp + deltaDp).coerceIn(-120f, 260f)
                                 }
                             }
                         )

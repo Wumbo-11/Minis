@@ -137,7 +137,17 @@ object IdmEngine {
 
     private val activeRuns = ConcurrentHashMap<Long, ActiveRun>()
 
-    private fun workDir(ctx: Context, id: Long): File = File(ctx.cacheDir, "sdm_$id")
+    private fun workDir(ctx: Context, id: Long): File {
+        val persistent = File(ctx.filesDir, "work/sdm_$id")
+        val legacy = File(ctx.cacheDir, "sdm_$id")
+        if (!persistent.exists() && legacy.exists()) {
+            runCatching {
+                persistent.parentFile?.mkdirs()
+                legacy.renameTo(persistent)
+            }
+        }
+        return persistent
+    }
     private fun metaFile(dir: File): File = File(dir, "state.meta")
     private fun partFile(dir: File): File = File(dir, "part.tmp")
 
@@ -258,7 +268,7 @@ object IdmEngine {
         val total = probe.totalBytes
         val supportsRange = probe.supportsRange && total > 0L
 
-        DownloadStore.updateTask(initialTask.id, persist = false) {
+        DownloadStore.updateTask(initialTask.id, persist = true) {
             it.copy(
                 finalUrl = probe.finalUrl,
                 fileName = resolvedName,
@@ -334,7 +344,8 @@ object IdmEngine {
 
                 if (now - lastUiPush >= 400L) {
                     lastUiPush = now
-                    DownloadStore.updateTask(initialTask.id, persist = false) {
+                    val shouldPersist = (now - lastMetaSave >= 1500L)
+                    DownloadStore.updateTask(initialTask.id, persist = shouldPersist) {
                         it.copy(
                             downloadedBytes = dl,
                             speedBytesPerSec = speed,
