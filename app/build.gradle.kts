@@ -75,4 +75,5 @@ dependencies {
     implementation("androidx.savedstate:savedstate-ktx:1.3.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.webkit:webkit:1.12.1")
 }

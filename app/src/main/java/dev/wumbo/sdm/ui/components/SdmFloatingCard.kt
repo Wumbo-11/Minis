@@ -421,6 +421,7 @@ fun SdmFloatingCard(
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 0,
+                verticalAlignment = Alignment.Top,
                 modifier = if (activeFullScreen) {
                     Modifier.fillMaxWidth().weight(1f)
                 } else {
@@ -556,9 +557,7 @@ private fun ActiveDownloadsList(
 ) {
     if (activeTasks.isEmpty()) {
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(145.dp),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -764,7 +763,7 @@ private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context,
         }
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -784,7 +783,7 @@ private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context,
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(110.dp),
+                    .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
                 Text(

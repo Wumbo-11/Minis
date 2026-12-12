@@ -78,6 +78,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import dev.wumbo.sdm.capture.AdBlockEngine
 import dev.wumbo.sdm.capture.LinkCatcher
 import dev.wumbo.sdm.capture.MediaExtractor
@@ -318,15 +320,11 @@ private const val SMART_DARK_ON_JS = """
             if (a < 0.15) return -1;
             return (0.299 * (+m[0]) + 0.587 * (+m[1]) + 0.114 * (+m[2])) / 255;
         }
-        var metaCs = document.querySelector('meta[name="color-scheme"]');
-        var rootCs = window.getComputedStyle(document.documentElement).colorScheme || '';
         var lumBody = getLum(document.body);
         var lumHtml = getLum(document.documentElement);
         var effectiveLum = lumBody >= 0 ? lumBody : lumHtml;
-        var alreadyDark = (effectiveLum >= 0 && effectiveLum <= 0.45) ||
-            (effectiveLum < 0 && ((metaCs && /dark/i.test(metaCs.content || '')) || /dark/i.test(rootCs)));
         var old = document.getElementById('sdm-dark-css');
-        if (alreadyDark) {
+        if (effectiveLum >= 0 && effectiveLum <= 0.45) {
             if (old) old.remove();
             return;
         }
@@ -336,18 +334,44 @@ private const val SMART_DARK_ON_JS = """
         s.textContent = [
             ':root { color-scheme: dark !important; }',
             'html, body { background-color: #121212 !important; color: #e4e4e7 !important; }',
-            'header, nav, main, article, section, aside, footer, div, ul, ol, li, dl, dt, dd, table, thead, tbody, tr, th, td, form, fieldset, dialog, details, summary { border-color: #2c2c32 !important; }',
-            'main, article, section, aside, header, nav, footer, table, tr, td, th, form, dialog { background-color: #16161a !important; color: #e4e4e7 !important; }',
-            'p, span, h1, h2, h3, h4, h5, h6, label, li, td, th, blockquote, small, strong, em, b, i { color: #e4e4e7 !important; }',
+            'div, header, nav, main, article, section, aside, footer, ul, ol, li, table, thead, tbody, tr, th, td, form, fieldset, dialog { background-color: #141418 !important; color: #e4e4e7 !important; border-color: #2c2c32 !important; }',
+            'p, span, h1, h2, h3, h4, h5, h6, label, blockquote, small, strong, em, b, i { color: #e4e4e7 !important; }',
             'a, a * { color: #8ab4f8 !important; }',
             'input, textarea, select, button { background-color: #222228 !important; color: #f4f4f5 !important; border-color: #3a3a44 !important; }',
-            'code, pre { background-color: #1c1c22 !important; color: #d4d4d8 !important; }',
             'img, video, picture, canvas, svg { background-color: transparent !important; }'
         ].join('\n');
         (document.head || document.documentElement).appendChild(s);
     } catch(e){}
 })();
 """
+
+@Suppress("DEPRECATION")
+private fun applyNativeWebDarkMode(wv: WebView, enabled: Boolean): Boolean {
+    wv.setBackgroundColor(
+        if (enabled) android.graphics.Color.parseColor("#121212") else android.graphics.Color.WHITE
+    )
+    var nativeHandled = false
+    runCatching {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(wv.settings, enabled)
+            nativeHandled = true
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+            WebSettingsCompat.setForceDark(
+                wv.settings,
+                if (enabled) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF
+            )
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
+                WebSettingsCompat.setForceDarkStrategy(
+                    wv.settings,
+                    WebSettingsCompat.DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING
+                )
+            }
+            nativeHandled = true
+        }
+    }
+    return nativeHandled
+}
 
 private const val SMART_DARK_OFF_JS = """
 (function(){ var s = document.getElementById('sdm-dark-css'); if (s) s.remove(); })();
@@ -406,10 +430,13 @@ fun EmbeddedSnifferBrowser(
     }
 
     LaunchedEffect(webDarkEnabled, webViewRef) {
-        webViewRef?.setBackgroundColor(
-            if (webDarkEnabled) android.graphics.Color.parseColor("#121212") else android.graphics.Color.WHITE
-        )
-        webViewRef?.evaluateJavascript(if (webDarkEnabled) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
+        val wv = webViewRef ?: return@LaunchedEffect
+        val nativeHandled = applyNativeWebDarkMode(wv, webDarkEnabled)
+        if (!nativeHandled) {
+            wv.evaluateJavascript(if (webDarkEnabled) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
+        } else {
+            wv.evaluateJavascript(SMART_DARK_OFF_JS, null)
+        }
     }
 
     controller.onToggleDesktop = {
@@ -702,9 +729,7 @@ fun EmbeddedSnifferBrowser(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.MATCH_PARENT
                                     )
-                                    setBackgroundColor(
-                                        if (webDarkEnabled) android.graphics.Color.parseColor("#121212") else android.graphics.Color.WHITE
-                                    )
+                                    applyNativeWebDarkMode(this, webDarkEnabled)
                                     setLayerType(View.LAYER_TYPE_HARDWARE, null)
                                     isNestedScrollingEnabled = false
                                     overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
@@ -898,7 +923,12 @@ fun EmbeddedSnifferBrowser(
                                                 }
                                             }
                                             view?.evaluateJavascript(AdBlockEngine.COSMETIC_JS, null)
-                                            view?.evaluateJavascript(if (webDarkEnabled) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
+                                            if (view != null) {
+                                                val nativeHandled = applyNativeWebDarkMode(view, webDarkEnabled)
+                                                if (!nativeHandled) {
+                                                    view.evaluateJavascript(if (webDarkEnabled) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
+                                                }
+                                            }
                                             if (controller.isDesktopMode) {
                                                 view?.evaluateJavascript(
                                                     "(function(){var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}m.content='width=1280, initial-scale=0.35, user-scalable=yes';})();",
