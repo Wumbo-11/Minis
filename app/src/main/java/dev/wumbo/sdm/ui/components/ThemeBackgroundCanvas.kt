@@ -38,18 +38,16 @@ fun ThemeBackgroundCanvas(
     val isDark = isSdmDarkTheme()
     val isAmoled = settings.themeMode == ThemeMode.AMOLED
 
-    var elapsedSec by remember { mutableFloatStateOf(0f) }
+    val elapsedSecState = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
         var startMs = -1L
         while (true) {
             withFrameMillis { ms ->
                 if (startMs < 0L) startMs = ms
-                elapsedSec = (ms - startMs) / 1000f
+                elapsedSecState.floatValue = (ms - startMs) / 1000f
             }
         }
     }
-    val phase = elapsedSec * 0.62831855f
-    val drift = elapsedSec * 0.15384616f
 
     val particles = remember {
         val rng = Random(42)
@@ -96,6 +94,9 @@ fun ThemeBackgroundCanvas(
                 }
 
                 onDrawBehind {
+                    val elapsedSec = elapsedSecState.floatValue
+                    val phase = elapsedSec * 0.62831855f
+                    val drift = elapsedSec * 0.15384616f
                     val w = size.width
                     val h = size.height
                     drawRect(brush = bgBrush)

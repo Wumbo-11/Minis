@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -75,9 +77,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,11 +118,14 @@ fun SdmFloatingCard(
     onMinimize: () -> Unit = {},
     onClose: () -> Unit = {},
     onRequestFocusable: (Boolean) -> Unit = {},
+    onFullScreenChange: (Boolean) -> Unit = {},
+    onEnsureFitsHeight: (Int) -> Unit = {},
     onDragStart: () -> Unit = {},
     onDragDelta: (Float, Float, Float) -> Unit = { _, _, _ -> },
     onDragEnd: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val settings by SdmPrefs.settings.collectAsState()
     val s = rememberSdmStrings()
@@ -128,16 +136,33 @@ fun SdmFloatingCard(
     var showAddBar by remember { mutableStateOf(false) }
     var showBrowserTools by remember { mutableStateOf(false) }
     val browserController = remember { BrowserController() }
-    var manualHeightDeltaDp by remember { mutableFloatStateOf(0f) }
+    var browserMounted by remember { mutableStateOf(pagerState.currentPage == 0) }
+    var isBrowserFullScreen by remember { mutableStateOf(false) }
+    var isResizing by remember { mutableStateOf(false) }
+
     val density = LocalDensity.current.density
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp.toFloat().coerceAtLeast(560f)
+    val maxBrowserHeightDp = (screenHeightDp - 104f).coerceAtLeast(460f)
+    var browserHeightDp by remember { mutableFloatStateOf(390f) }
+    var otherTabsDeltaDp by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(desiredTab) {
         if (pagerState.currentPage != desiredTab) {
             pagerState.scrollToPage(desiredTab)
         }
     }
+    LaunchedEffect(pagerState.currentPage) {
+        if (pagerState.currentPage == 0) {
+            browserMounted = true
+        }
+    }
     LaunchedEffect(pagerState.settledPage) {
         DownloadStore.selectTab(pagerState.settledPage)
+    }
+
+    val activeFullScreen = isBrowserFullScreen && pagerState.settledPage == 0
+    LaunchedEffect(activeFullScreen) {
+        onFullScreenChange(activeFullScreen)
     }
 
     LaunchedEffect(showAddBar, pagerState.settledPage) {
@@ -151,33 +176,36 @@ fun SdmFloatingCard(
         tasks.filter { it.state == DownloadState.COMPLETED }
     }
 
-    val scale = settings.floatingScale.coerceIn(0.75f, 1.35f)
     val opacity = settings.overlayOpacity.coerceIn(0.35f, 1.0f)
-    // Resize only on settledPage so horizontal swipe runs at pure 60-120fps without WindowManager relayout stutter
-    val basePagerHeight = when (pagerState.settledPage) {
-        0 -> (380.dp * scale)
-        1 -> when {
-            activeTasks.size <= 1 -> (185.dp * scale)
-            activeTasks.size == 2 -> (300.dp * scale)
-            else -> (415.dp * scale)
+    val targetPagerHeight = when (pagerState.settledPage) {
+        0 -> browserHeightDp.coerceIn(200f, maxBrowserHeightDp).dp
+        1 -> {
+            val base = when {
+                activeTasks.size <= 1 -> 185f
+                activeTasks.size == 2 -> 300f
+                else -> 415f
+            }
+            (base + otherTabsDeltaDp).coerceIn(150f, 520f).dp
         }
-        else -> (235.dp * scale)
+        else -> (245f + otherTabsDeltaDp).coerceIn(160f, 520f).dp
     }
-    val targetPagerHeight = (basePagerHeight + manualHeightDeltaDp.dp).coerceIn(150.dp, 560.dp)
     val animatedPagerHeight by animateDpAsState(
         targetValue = targetPagerHeight,
-        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
         label = "pagerHeight"
     )
+    val effectivePagerHeight = if (isResizing) targetPagerHeight else animatedPagerHeight
 
     val hasCustomBg = settings.backgroundStyle != BackgroundStyle.NONE
+    val cardCorner = if (activeFullScreen) 10.dp else 24.dp
+    val cardHPad = if (activeFullScreen) 2.dp else 6.dp
 
     Surface(
         modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 6.dp)
-            .clip(RoundedCornerShape(24.dp)),
-        shape = RoundedCornerShape(24.dp),
+            .then(if (activeFullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+            .padding(horizontal = cardHPad)
+            .clip(RoundedCornerShape(cardCorner)),
+        shape = RoundedCornerShape(cardCorner),
         color = if (hasCustomBg) {
             MaterialTheme.colorScheme.surface.copy(alpha = (opacity * 0.72f).coerceIn(0.25f, 0.95f))
         } else {
@@ -188,7 +216,7 @@ fun SdmFloatingCard(
         tonalElevation = 10.dp,
         shadowElevation = 18.dp
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = if (activeFullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
             if (hasCustomBg) {
                 ThemeBackgroundCanvas(
                     style = settings.backgroundStyle,
@@ -197,29 +225,16 @@ fun SdmFloatingCard(
             }
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .then(if (activeFullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
                     .then(
                         if (hasCustomBg) Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = (opacity * 0.72f).coerceIn(0.25f, 0.95f)))
                         else Modifier
                     )
-                    .padding(12.dp)
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
             ) {
-            // Compact Header (drag handle) + Tab Switcher + Quick Actions
+            // Compact Header: ⚡ SDM (dedicated click/long-press without parent drag conflict) + Draggable Tab Bar + Quick Actions
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .pointerInput(showOverlayControls) {
-                        if (!showOverlayControls) return@pointerInput
-                        detectDragGestures(
-                            onDragStart = { onDragStart() },
-                            onDragEnd = { onDragEnd() },
-                            onDragCancel = { onDragEnd() },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                onDragDelta(dragAmount.x, dragAmount.y, change.position.y)
-                            }
-                        )
-                    },
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val sdmSelected = pagerState.currentPage == 0
@@ -227,17 +242,28 @@ fun SdmFloatingCard(
                     shape = RoundedCornerShape(10.dp),
                     color = if (sdmSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.combinedClickable(
-                        onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
-                        onLongClick = {
-                            if (pagerState.currentPage != 0) {
+                        onClick = {
+                            if (pagerState.currentPage == 0) {
+                                showBrowserTools = !showBrowserTools
+                            } else {
+                                browserMounted = true
                                 scope.launch { pagerState.animateScrollToPage(0) }
                             }
-                            showBrowserTools = !showBrowserTools
+                        },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            browserMounted = true
+                            if (pagerState.currentPage != 0) {
+                                scope.launch { pagerState.animateScrollToPage(0) }
+                                showBrowserTools = true
+                            } else {
+                                showBrowserTools = !showBrowserTools
+                            }
                         }
                     )
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
@@ -260,8 +286,22 @@ fun SdmFloatingCard(
 
                 val tabNames = listOf(s.tabDownloads, s.tabCompleted, s.tabSettings)
                 Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .pointerInput(showOverlayControls, activeFullScreen) {
+                            if (!showOverlayControls || activeFullScreen) return@pointerInput
+                            detectDragGestures(
+                                onDragStart = { onDragStart() },
+                                onDragEnd = { onDragEnd() },
+                                onDragCancel = { onDragEnd() },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    onDragDelta(dragAmount.x, dragAmount.y, change.position.y)
+                                }
+                            )
+                        },
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     tabNames.forEachIndexed { idx, label ->
                         val pageIdx = idx + 1
@@ -291,7 +331,7 @@ fun SdmFloatingCard(
                 ) {
                     Icon(
                         if (showAddBar) Icons.Rounded.Close else Icons.Rounded.Add,
-                        contentDescription = "Tambah URL",
+                        contentDescription = "Add URL",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
@@ -304,7 +344,7 @@ fun SdmFloatingCard(
                     ) {
                         Icon(
                             Icons.Rounded.Minimize,
-                            contentDescription = "Perkecil",
+                            contentDescription = "Minimize",
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(18.dp)
                         )
@@ -315,7 +355,7 @@ fun SdmFloatingCard(
                     ) {
                         Icon(
                             Icons.Rounded.Close,
-                            contentDescription = "Tutup",
+                            contentDescription = "Close",
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(18.dp)
                         )
@@ -323,7 +363,7 @@ fun SdmFloatingCard(
                 }
             }
 
-            // Long-press ⚡ SDM quick tools strip
+            // Long-press (or tap while on browser) ⚡ SDM quick tools strip
             AnimatedVisibility(visible = showBrowserTools && pagerState.currentPage == 0) {
                 Row(
                     modifier = Modifier
@@ -334,11 +374,16 @@ fun SdmFloatingCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val toolChips = listOf(
-                        (if (browserController.isDesktopMode) "Mode: PC" else "Mode: HP") to { browserController.toggleDesktopMode() },
-                        "Refresh" to { browserController.reload() },
+                        (if (isBrowserFullScreen) s.exitFullBtn else s.fullScreenBtn) to {
+                            isBrowserFullScreen = !isBrowserFullScreen
+                        },
+                        (if (browserController.isDesktopMode) s.modePc else s.modeMobile) to {
+                            browserController.toggleDesktopMode()
+                        },
+                        s.refreshBtn to { browserController.reload() },
                         "+ Tab" to { browserController.addTab() },
-                        "Grab File" to { browserController.grabMedia() },
-                        "Tutup Menu" to { showBrowserTools = false }
+                        s.grabFileBtn to { browserController.grabMedia() },
+                        s.closeMenuBtn to { showBrowserTools = false }
                     )
                     toolChips.forEach { (label, action) ->
                         Surface(
@@ -370,46 +415,86 @@ fun SdmFloatingCard(
                 )
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
 
-            // Swipeable Content Area (0 = ⚡ SDM Browser, 1 = Unduh, 2 = Selesai, 3 = Setelan)
+            // Swipeable Content Area (0 = ⚡ SDM Browser, 1 = Downloads, 2 = Files, 3 = Settings)
             HorizontalPager(
                 state = pagerState,
-                beyondViewportPageCount = 3,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(animatedPagerHeight)
+                beyondViewportPageCount = 0,
+                modifier = if (activeFullScreen) {
+                    Modifier.fillMaxWidth().weight(1f)
+                } else {
+                    Modifier.fillMaxWidth().height(effectivePagerHeight)
+                }
             ) { page ->
                 when (page) {
-                    0 -> EmbeddedSnifferBrowser(
-                        controller = browserController,
-                        onDownloadStarted = {
-                            scope.launch { pagerState.animateScrollToPage(1) }
-                        },
-                        modifier = Modifier.fillMaxWidth().height(animatedPagerHeight)
-                    )
+                    0 -> if (browserMounted) {
+                        EmbeddedSnifferBrowser(
+                            controller = browserController,
+                            onDownloadStarted = {
+                                scope.launch { pagerState.animateScrollToPage(1) }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize())
+                    }
                     1 -> ActiveDownloadsList(activeTasks = activeTasks, ctx = ctx, s = s, onShowAdd = { showAddBar = true })
                     2 -> CompletedFilesList(completedTasks = completedTasks, ctx = ctx, s = s)
                     3 -> CompactSettingsList(ctx = ctx, s = s, onRequestFocusable = onRequestFocusable)
                 }
             }
 
-            // Manual bottom expand/shrink drag handle
+            // Manual bottom expand/shrink drag handle (double-tap on browser toggles full screen)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp)
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures { change, dragAmount ->
-                            change.consume()
-                            manualHeightDeltaDp = (manualHeightDeltaDp + (dragAmount / density)).coerceIn(-120f, 280f)
-                        }
+                    .padding(top = 4.dp, bottom = 2.dp)
+                    .pointerInput(pagerState.settledPage) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (pagerState.settledPage == 0) {
+                                    isBrowserFullScreen = !isBrowserFullScreen
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(pagerState.settledPage, maxBrowserHeightDp) {
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                isResizing = true
+                                if (isBrowserFullScreen && pagerState.settledPage == 0) {
+                                    browserHeightDp = maxBrowserHeightDp
+                                    isBrowserFullScreen = false
+                                }
+                            },
+                            onDragEnd = {
+                                isResizing = false
+                                if (pagerState.settledPage == 0 && browserHeightDp >= maxBrowserHeightDp * 0.94f) {
+                                    isBrowserFullScreen = true
+                                }
+                            },
+                            onDragCancel = {
+                                isResizing = false
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                val deltaDp = dragAmount / density
+                                if (pagerState.settledPage == 0) {
+                                    browserHeightDp = (browserHeightDp + deltaDp).coerceIn(200f, maxBrowserHeightDp)
+                                    val totalCardPx = ((browserHeightDp + 96f) * density).roundToInt()
+                                    onEnsureFitsHeight(totalCardPx)
+                                } else {
+                                    otherTabsDeltaDp = (otherTabsDeltaDp + deltaDp).coerceIn(-120f, 260f)
+                                }
+                            }
+                        )
                     },
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .width(46.dp)
+                        .width(48.dp)
                         .height(4.dp)
                         .clip(RoundedCornerShape(50))
                         .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
@@ -784,7 +869,6 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
     val hasAccessibility = SdmAccessibilityService.isRunning
     var homepageDraft by remember(settings.browserHomepage) { mutableStateOf(settings.browserHomepage) }
     var threadsDraft by remember(settings.threads) { mutableFloatStateOf(settings.threads.toFloat()) }
-    var scaleDraft by remember(settings.floatingScale) { mutableFloatStateOf(settings.floatingScale) }
     var opacityDraft by remember(settings.overlayOpacity) { mutableFloatStateOf(settings.overlayOpacity) }
 
     Column(
@@ -890,29 +974,39 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                     Text(s.autoCatchClipboard, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                     Switch(checked = settings.autoCatchClipboard, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoCatchClipboard = v) } })
                 }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(s.wifiOnlyLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                    Switch(checked = settings.wifiOnly, onCheckedChange = { v -> SdmPrefs.update { it.copy(wifiOnly = v) } })
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "${s.maxConcurrentLabel}: ${settings.maxConcurrent}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (1..4).forEach { count ->
+                        FilterChip(
+                            selected = settings.maxConcurrent == count,
+                            onClick = { SdmPrefs.update { it.copy(maxConcurrent = count) } },
+                            label = { Text("$count", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
             }
         }
 
-        // Theme & Floating Height Scale
+        // Theme & Appearance (manual bottom handle replaces static height scale slider)
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    "${s.floatingHeight}: ${(scaleDraft * 100).roundToInt()}%",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Slider(
-                    value = scaleDraft,
-                    onValueChange = { scaleDraft = it },
-                    onValueChangeFinished = {
-                        SdmPrefs.update { it.copy(floatingScale = scaleDraft.coerceIn(0.75f, 1.35f)) }
-                    },
-                    valueRange = 0.75f..1.35f
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(s.webDarkModeLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                    Switch(checked = settings.webDarkMode, onCheckedChange = { v -> SdmPrefs.update { it.copy(webDarkMode = v) } })
+                }
 
                 Text(
                     "${s.floatingOpacity}: ${(opacityDraft * 100).roundToInt()}%",
@@ -1013,7 +1107,7 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                             onRequestFocusable(false)
                             val clean = homepageDraft.trim().ifBlank { "https://www.google.com" }
                             SdmPrefs.update { it.copy(browserHomepage = clean) }
-                            Toast.makeText(ctx, "Tersimpan", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(ctx, s.savedToast, Toast.LENGTH_SHORT).show()
                         },
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)

@@ -147,7 +147,14 @@ object AdBlockEngine {
                 }
                 cleanAds();
                 if (!window.__sdmAdObs && document.body) {
-                    window.__sdmAdObs = new MutationObserver(function() { cleanAds(); });
+                    var __sdmTimer = null;
+                    window.__sdmAdObs = new MutationObserver(function() {
+                        if (__sdmTimer) return;
+                        __sdmTimer = setTimeout(function() {
+                            __sdmTimer = null;
+                            cleanAds();
+                        }, 250);
+                    });
                     window.__sdmAdObs.observe(document.body, { childList: true, subtree: true });
                 }
             } catch(e){}

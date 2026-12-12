@@ -309,22 +309,41 @@ private data class BrowserTabItem(
 private const val SMART_DARK_ON_JS = """
 (function(){
     try {
-        var bg = window.getComputedStyle(document.body || document.documentElement).backgroundColor;
-        var m = bg && bg.match(/\d+/g);
-        var isLight = true;
-        if (m && m.length >= 3) {
-            var r = +m[0], g = +m[1], b = +m[2], a = m.length >= 4 ? parseFloat(m[3]) : 1;
-            if (a > 0.1) {
-                var lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-                isLight = lum > 0.45;
-            }
+        function getLum(el) {
+            if (!el) return -1;
+            var bg = window.getComputedStyle(el).backgroundColor;
+            var m = bg && bg.match(/[\d.]+/g);
+            if (!m || m.length < 3) return -1;
+            var a = m.length >= 4 ? parseFloat(m[3]) : 1;
+            if (a < 0.15) return -1;
+            return (0.299 * (+m[0]) + 0.587 * (+m[1]) + 0.114 * (+m[2])) / 255;
         }
+        var metaCs = document.querySelector('meta[name="color-scheme"]');
+        var rootCs = window.getComputedStyle(document.documentElement).colorScheme || '';
+        var lumBody = getLum(document.body);
+        var lumHtml = getLum(document.documentElement);
+        var effectiveLum = lumBody >= 0 ? lumBody : lumHtml;
+        var alreadyDark = (effectiveLum >= 0 && effectiveLum <= 0.45) ||
+            (effectiveLum < 0 && ((metaCs && /dark/i.test(metaCs.content || '')) || /dark/i.test(rootCs)));
         var old = document.getElementById('sdm-dark-css');
-        if (!isLight) { if (old) old.remove(); return; }
+        if (alreadyDark) {
+            if (old) old.remove();
+            return;
+        }
         if (old) return;
         var s = document.createElement('style');
         s.id = 'sdm-dark-css';
-        s.textContent = 'html { filter: invert(0.92) hue-rotate(180deg) !important; background: #121212 !important; } img, video, picture, canvas, svg, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }';
+        s.textContent = [
+            ':root { color-scheme: dark !important; }',
+            'html, body { background-color: #121212 !important; color: #e4e4e7 !important; }',
+            'header, nav, main, article, section, aside, footer, div, ul, ol, li, dl, dt, dd, table, thead, tbody, tr, th, td, form, fieldset, dialog, details, summary { border-color: #2c2c32 !important; }',
+            'main, article, section, aside, header, nav, footer, table, tr, td, th, form, dialog { background-color: #16161a !important; color: #e4e4e7 !important; }',
+            'p, span, h1, h2, h3, h4, h5, h6, label, li, td, th, blockquote, small, strong, em, b, i { color: #e4e4e7 !important; }',
+            'a, a * { color: #8ab4f8 !important; }',
+            'input, textarea, select, button { background-color: #222228 !important; color: #f4f4f5 !important; border-color: #3a3a44 !important; }',
+            'code, pre { background-color: #1c1c22 !important; color: #d4d4d8 !important; }',
+            'img, video, picture, canvas, svg { background-color: transparent !important; }'
+        ].join('\n');
         (document.head || document.documentElement).appendChild(s);
     } catch(e){}
 })();
@@ -355,8 +374,10 @@ fun EmbeddedSnifferBrowser(
 ) {
     val ctx = LocalContext.current
     val s = rememberSdmStrings()
+    val sdmSettings by SdmPrefs.settings.collectAsState()
     val radarItems by RadarStore.items.collectAsState()
     val isDarkTheme = isSdmDarkTheme()
+    val webDarkEnabled = isDarkTheme && sdmSettings.webDarkMode
 
     val homepage = remember { SdmPrefs.settings.value.browserHomepage.ifBlank { "https://www.google.com" } }
     val tabs = remember { mutableStateListOf(BrowserTabItem(1L, initialUrl, "Tab 1")) }
@@ -381,11 +402,14 @@ fun EmbeddedSnifferBrowser(
         wv.settings.textZoom = if (desktop) 78 else 100
         wv.setInitialScale(if (desktop) 45 else 0)
         wv.reload()
-        Toast.makeText(ctx, if (desktop) "Mode Desktop (PC)" else "Mode HP (Mobile)", Toast.LENGTH_SHORT).show()
+        Toast.makeText(ctx, if (desktop) "Desktop Mode (PC)" else "Mobile Mode", Toast.LENGTH_SHORT).show()
     }
 
-    LaunchedEffect(isDarkTheme, webViewRef) {
-        webViewRef?.evaluateJavascript(if (isDarkTheme) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
+    LaunchedEffect(webDarkEnabled, webViewRef) {
+        webViewRef?.setBackgroundColor(
+            if (webDarkEnabled) android.graphics.Color.parseColor("#121212") else android.graphics.Color.WHITE
+        )
+        webViewRef?.evaluateJavascript(if (webDarkEnabled) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
     }
 
     controller.onToggleDesktop = {
@@ -412,7 +436,7 @@ fun EmbeddedSnifferBrowser(
                     added++
                 }
             }
-            Toast.makeText(ctx, if (added > 0) "Ditemukan $added link unduhan" else "Tidak ada link media baru", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, if (added > 0) "Found $added download link(s)" else "No new media links found", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -476,33 +500,46 @@ fun EmbeddedSnifferBrowser(
                         )
 
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = if (controller.showTabsStrip) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.clickable {
-                                controller.showTabsStrip = !controller.showTabsStrip
-                            }
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clickable {
+                                    controller.showTabsStrip = !controller.showTabsStrip
+                                }
                         ) {
-                            Text(
-                                text = "${tabs.size}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (controller.showTabsStrip) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
-                            )
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${tabs.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (controller.showTabsStrip) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
 
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { navigateTo(urlInput) }
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clickable { navigateTo(urlInput) }
                         ) {
-                            Icon(
-                                Icons.Rounded.Search,
-                                contentDescription = "Search",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(8.dp).size(18.dp)
-                            )
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Search,
+                                    contentDescription = "Search",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
 
@@ -665,6 +702,9 @@ fun EmbeddedSnifferBrowser(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.MATCH_PARENT
                                     )
+                                    setBackgroundColor(
+                                        if (webDarkEnabled) android.graphics.Color.parseColor("#121212") else android.graphics.Color.WHITE
+                                    )
                                     setLayerType(View.LAYER_TYPE_HARDWARE, null)
                                     isNestedScrollingEnabled = false
                                     overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
@@ -781,7 +821,7 @@ fun EmbeddedSnifferBrowser(
                                             error: WebResourceError?
                                         ) {
                                             if (request?.isForMainFrame == true) {
-                                                loadError = error?.description?.toString() ?: "Gagal memuat halaman"
+                                                loadError = error?.description?.toString() ?: "Failed to load page"
                                             }
                                         }
 
@@ -858,7 +898,7 @@ fun EmbeddedSnifferBrowser(
                                                 }
                                             }
                                             view?.evaluateJavascript(AdBlockEngine.COSMETIC_JS, null)
-                                            view?.evaluateJavascript(if (isDarkTheme) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
+                                            view?.evaluateJavascript(if (webDarkEnabled) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
                                             if (controller.isDesktopMode) {
                                                 view?.evaluateJavascript(
                                                     "(function(){var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}m.content='width=1280, initial-scale=0.35, user-scalable=yes';})();",

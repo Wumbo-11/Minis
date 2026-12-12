@@ -155,12 +155,12 @@ class DownloadService : Service() {
         )
 
         val title = when {
-            running.isEmpty() -> "SDM Siap"
+            running.isEmpty() -> "SDM Ready"
             running.size == 1 -> running.first().fileName
-            else -> "${running.size} unduhan aktif"
+            else -> "${running.size} active downloads"
         }
         val text = if (running.isEmpty()) {
-            "Tap untuk membuka SDM"
+            "Tap to open SDM"
         } else {
             val totalSpeed = running.sumOf { it.speedBytesPerSec }
             val first = running.first()
@@ -175,7 +175,7 @@ class DownloadService : Service() {
             .setContentIntent(openIntent)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setOngoing(running.isNotEmpty())
-            .addAction(R.drawable.ic_sdm_tile, "Tampilkan Floating", showOverlayIntent)
+            .addAction(R.drawable.ic_sdm_tile, "Show Floating", showOverlayIntent)
             .build()
     }
 
@@ -189,7 +189,7 @@ class DownloadService : Service() {
         )
         val n = NotificationCompat.Builder(this, SdmApp.CHANNEL_COMPLETED)
             .setSmallIcon(R.drawable.ic_sdm_tile)
-            .setContentTitle("Unduhan Selesai")
+            .setContentTitle("Download Completed")
             .setContentText("${task.fileName} (${Formatters.formatBytesExact(task.totalBytes)})")
             .setContentIntent(openIntent)
             .setAutoCancel(true)

@@ -45,7 +45,7 @@ enum class DnsMode(val label: String) {
 }
 
 data class SdmSettings(
-    val language: AppLanguage = AppLanguage.ID,
+    val language: AppLanguage = AppLanguage.EN,
     val threads: Int = 16,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val paletteStyle: PaletteStyle = PaletteStyle.EXPRESSIVE_DYNAMIC,
@@ -58,7 +58,8 @@ data class SdmSettings(
     val maxConcurrent: Int = 2,
     val cobaltEndpoint: String = "https://api.cobalt.tools/",
     val browserHomepage: String = "https://www.google.com",
-    val dnsMode: DnsMode = DnsMode.SYSTEM
+    val dnsMode: DnsMode = DnsMode.SYSTEM,
+    val webDarkMode: Boolean = true
 )
 
 object SdmPrefs {
@@ -76,8 +77,8 @@ object SdmPrefs {
     private fun load(): SdmSettings {
         return SdmSettings(
             language = runCatching {
-                AppLanguage.valueOf(prefs.getString("language", AppLanguage.ID.name)!!)
-            }.getOrDefault(AppLanguage.ID),
+                AppLanguage.valueOf(prefs.getString("language", AppLanguage.EN.name)!!)
+            }.getOrDefault(AppLanguage.EN),
             threads = prefs.getInt("threads", 16).coerceIn(4, 32),
             themeMode = runCatching {
                 ThemeMode.valueOf(prefs.getString("theme_mode", ThemeMode.SYSTEM.name)!!)
@@ -98,7 +99,8 @@ object SdmPrefs {
             browserHomepage = prefs.getString("browser_homepage", "https://www.google.com") ?: "https://www.google.com",
             dnsMode = runCatching {
                 DnsMode.valueOf(prefs.getString("dns_mode", DnsMode.SYSTEM.name)!!)
-            }.getOrDefault(DnsMode.SYSTEM)
+            }.getOrDefault(DnsMode.SYSTEM),
+            webDarkMode = prefs.getBoolean("web_dark_mode", true)
         )
     }
 
@@ -120,6 +122,7 @@ object SdmPrefs {
             .putString("cobalt_endpoint", next.cobaltEndpoint)
             .putString("browser_homepage", next.browserHomepage)
             .putString("dns_mode", next.dnsMode.name)
+            .putBoolean("web_dark_mode", next.webDarkMode)
             .apply()
     }
 }

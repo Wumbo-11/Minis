@@ -63,7 +63,18 @@ data class SdmStrings(
     val adblockActive: String,
     val clearBtn: String,
     val homepageLabel: String,
-    val dnsLabel: String
+    val dnsLabel: String,
+    val maxConcurrentLabel: String,
+    val wifiOnlyLabel: String,
+    val webDarkModeLabel: String,
+    val modePc: String,
+    val modeMobile: String,
+    val refreshBtn: String,
+    val grabFileBtn: String,
+    val fullScreenBtn: String,
+    val exitFullBtn: String,
+    val closeMenuBtn: String,
+    val savedToast: String
 ) {
     fun themeLabel(mode: ThemeMode): String = when (mode) {
         ThemeMode.SYSTEM -> themeSystem
@@ -143,7 +154,18 @@ private val IdStrings = SdmStrings(
     adblockActive = "AdBlock Aktif",
     clearBtn = "Bersihkan",
     homepageLabel = "Halaman Awal Browser",
-    dnsLabel = "DNS (DoH) Pengunduh"
+    dnsLabel = "DNS (DoH) Pengunduh",
+    maxConcurrentLabel = "Maks. Unduhan Bersamaan",
+    wifiOnlyLabel = "Hanya Wi-Fi",
+    webDarkModeLabel = "Mode Gelap Halaman Web",
+    modePc = "Mode: PC",
+    modeMobile = "Mode: HP",
+    refreshBtn = "Muat Ulang",
+    grabFileBtn = "Ambil File",
+    fullScreenBtn = "Layar Penuh",
+    exitFullBtn = "Ukuran Normal",
+    closeMenuBtn = "Tutup Menu",
+    savedToast = "Tersimpan"
 )
 
 private val EnStrings = SdmStrings(
@@ -205,7 +227,18 @@ private val EnStrings = SdmStrings(
     adblockActive = "AdBlock On",
     clearBtn = "Clear",
     homepageLabel = "Browser Homepage",
-    dnsLabel = "Downloader DNS (DoH)"
+    dnsLabel = "Downloader DNS (DoH)",
+    maxConcurrentLabel = "Max Concurrent Downloads",
+    wifiOnlyLabel = "Wi-Fi Only",
+    webDarkModeLabel = "Web Page Dark Mode",
+    modePc = "Mode: PC",
+    modeMobile = "Mode: Mobile",
+    refreshBtn = "Refresh",
+    grabFileBtn = "Grab File",
+    fullScreenBtn = "Full Screen",
+    exitFullBtn = "Normal Size",
+    closeMenuBtn = "Close Menu",
+    savedToast = "Saved"
 )
 
 fun stringsFor(lang: AppLanguage): SdmStrings = when (lang) {

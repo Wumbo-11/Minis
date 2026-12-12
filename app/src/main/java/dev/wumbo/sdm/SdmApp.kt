@@ -20,18 +20,18 @@ class SdmApp : Application() {
             val nm = getSystemService(NotificationManager::class.java)
             val downloadChannel = NotificationChannel(
                 CHANNEL_DOWNLOADS,
-                "Unduhan Aktif",
+                "Active Downloads",
                 NotificationManager.IMPORTANCE_MIN
             ).apply {
-                description = "Menampilkan progres unduhan SDM di latar belakang"
+                description = "Shows SDM background download progress"
                 setShowBadge(false)
             }
             val doneChannel = NotificationChannel(
                 CHANNEL_COMPLETED,
-                "Unduhan Selesai",
+                "Completed Downloads",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Notifikasi saat unduhan selesai"
+                description = "Notifications when downloads finish"
             }
             nm.createNotificationChannel(downloadChannel)
             nm.createNotificationChannel(doneChannel)

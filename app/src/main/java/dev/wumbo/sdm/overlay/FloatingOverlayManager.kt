@@ -96,8 +96,11 @@ class FloatingOverlayManager(private val ctx: Context) {
     private var isDraggingState = mutableStateOf(false)
     private var isHoveringDismissState = mutableStateOf(false)
     private var savedBubbleX: Int = 0
-    private var savedBubbleY: Int = 0
-    private var savedCardY: Int = 0
+    private var savedBubbleY: Int = Int.MIN_VALUE
+    private var savedCardY: Int = Int.MIN_VALUE
+    private var lastHostCtx: Context? = null
+    private var lastWinType: Int = 0
+    private var isFullScreenMode: Boolean = false
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(ctx) || SdmAccessibilityService.instance != null
 
@@ -117,17 +120,10 @@ class FloatingOverlayManager(private val ctx: Context) {
         return Triple(ctx, ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager, overlayType())
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    fun show() {
-        if (!canDrawOverlays()) return
-        if (mainView != null) return
-
-        val (hostCtx, wm, winType) = resolveHostAndType()
-        activeWm = wm
+    private fun ensureDismissViewAttached() {
+        if (dismissView != null) return
+        val hostCtx = lastHostCtx ?: return
         val dm = hostCtx.resources.displayMetrics
-        val screenH = dm.heightPixels
-
-        // 1. Bottom drag-to-dismiss target window (non-touchable overlay)
         val dOwner = OverlayLifecycleOwner().also { it.onCreate(); it.onStart(); it.onResume() }
         val dView = ComposeView(hostCtx).apply {
             setViewTreeLifecycleOwner(dOwner)
@@ -145,7 +141,7 @@ class FloatingOverlayManager(private val ctx: Context) {
         val dParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             (130 * dm.density).roundToInt(),
-            winType,
+            lastWinType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -160,8 +156,23 @@ class FloatingOverlayManager(private val ctx: Context) {
         } else {
             dOwner.onDestroy()
         }
+    }
 
-        // 2. Main floating window (full width edge-to-edge when expanded, centered)
+    @SuppressLint("ClickableViewAccessibility")
+    fun show() {
+        if (!canDrawOverlays()) return
+        if (mainView != null) return
+
+        val (hostCtx, wm, winType) = resolveHostAndType()
+        activeWm = wm
+        lastHostCtx = hostCtx
+        lastWinType = winType
+        val dm = hostCtx.resources.displayMetrics
+        val screenH = dm.heightPixels
+        if (savedCardY == Int.MIN_VALUE) savedCardY = (screenH * 0.14f).roundToInt()
+        if (savedBubbleY == Int.MIN_VALUE) savedBubbleY = (screenH * 0.42f).roundToInt()
+
+        // Main floating window (TOP gravity prevents vertical center-shift oscillation during manual bottom resize)
         val mOwner = OverlayLifecycleOwner().also { it.onCreate(); it.onStart(); it.onResume() }
         val mParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -171,9 +182,9 @@ class FloatingOverlayManager(private val ctx: Context) {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.CENTER
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = 0
-            y = 0
+            y = savedCardY
         }
         mainParams = mParams
 
@@ -187,35 +198,72 @@ class FloatingOverlayManager(private val ctx: Context) {
                         onModeChange = { minimized, focusable ->
                             val p = mainParams ?: return@FloatingOverlayRoot
                             val targetW = if (minimized) WindowManager.LayoutParams.WRAP_CONTENT else WindowManager.LayoutParams.MATCH_PARENT
+                            val targetH = if (!minimized && isFullScreenMode) {
+                                WindowManager.LayoutParams.MATCH_PARENT
+                            } else {
+                                WindowManager.LayoutParams.WRAP_CONTENT
+                            }
                             val targetFlags = if (focusable && !minimized) {
-                                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                             } else {
                                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                             }
                             val targetX = if (minimized) savedBubbleX else 0
-                            val targetY = if (minimized) savedBubbleY else savedCardY
-                            if (p.width != targetW || p.flags != targetFlags || p.x != targetX || p.y != targetY) {
+                            val targetY = when {
+                                minimized -> savedBubbleY
+                                isFullScreenMode -> 0
+                                else -> savedCardY
+                            }
+                            if (p.width != targetW || p.height != targetH || p.flags != targetFlags || p.x != targetX || p.y != targetY) {
                                 p.width = targetW
+                                p.height = targetH
                                 p.flags = targetFlags
                                 p.x = targetX
                                 p.y = targetY
                                 runCatching { activeWm.updateViewLayout(this, p) }
                             }
                         },
-                        onDragStart = { isDraggingState.value = true },
+                        onFullScreenChange = { full ->
+                            isFullScreenMode = full
+                            val p = mainParams ?: return@FloatingOverlayRoot
+                            if (p.width == WindowManager.LayoutParams.WRAP_CONTENT) return@FloatingOverlayRoot
+                            val targetH = if (full) WindowManager.LayoutParams.MATCH_PARENT else WindowManager.LayoutParams.WRAP_CONTENT
+                            val targetY = if (full) 0 else savedCardY
+                            if (p.height != targetH || p.y != targetY) {
+                                p.height = targetH
+                                p.y = targetY
+                                runCatching { activeWm.updateViewLayout(this, p) }
+                            }
+                        },
+                        onEnsureFitsHeight = { desiredCardHeightPx ->
+                            val p = mainParams ?: return@FloatingOverlayRoot
+                            if (isFullScreenMode || p.width == WindowManager.LayoutParams.WRAP_CONTENT) return@FloatingOverlayRoot
+                            val maxTop = (screenH - desiredCardHeightPx - (24 * dm.density).roundToInt()).coerceAtLeast(0)
+                            if (p.y > maxTop) {
+                                p.y = maxTop
+                                savedCardY = maxTop
+                                runCatching { activeWm.updateViewLayout(this, p) }
+                            }
+                        },
+                        onDragStart = {
+                            ensureDismissViewAttached()
+                            isDraggingState.value = true
+                        },
                         onDragDelta = { dx, dy, localY ->
                             val p = mainParams ?: return@FloatingOverlayRoot
+                            if (isFullScreenMode && p.width != WindowManager.LayoutParams.WRAP_CONTENT) return@FloatingOverlayRoot
                             val isBubble = p.width == WindowManager.LayoutParams.WRAP_CONTENT
                             if (isBubble) {
                                 p.x += dx.roundToInt()
                                 savedBubbleX = p.x
-                                savedBubbleY = p.y + dy.roundToInt()
+                                p.y = (p.y + dy.roundToInt()).coerceIn(0, (screenH - 80).coerceAtLeast(0))
+                                savedBubbleY = p.y
                             } else {
-                                savedCardY = p.y + dy.roundToInt()
+                                p.y = (p.y + dy.roundToInt()).coerceIn(0, (screenH - 120).coerceAtLeast(0))
+                                savedCardY = p.y
                             }
-                            p.y += dy.roundToInt()
                             runCatching { activeWm.updateViewLayout(this, p) }
-                            val approxScreenY = (screenH / 2f) + p.y + localY
+                            val approxScreenY = p.y + localY
                             isHoveringDismissState.value = approxScreenY > screenH * 0.78f
                         },
                         onDragEnd = {
@@ -229,7 +277,7 @@ class FloatingOverlayManager(private val ctx: Context) {
                         onResetCenter = {
                             val p = mainParams ?: return@FloatingOverlayRoot
                             p.x = 0
-                            p.y = savedCardY
+                            p.y = if (isFullScreenMode) 0 else savedCardY
                             runCatching { activeWm.updateViewLayout(this, p) }
                         }
                     )
@@ -348,6 +396,8 @@ private fun DismissZoneOverlay(visible: Boolean, hovering: Boolean) {
 @Composable
 private fun FloatingOverlayRoot(
     onModeChange: (minimized: Boolean, focusable: Boolean) -> Unit,
+    onFullScreenChange: (Boolean) -> Unit,
+    onEnsureFitsHeight: (Int) -> Unit,
     onDragStart: () -> Unit,
     onDragDelta: (Float, Float, Float) -> Unit,
     onDragEnd: () -> Unit,
@@ -385,6 +435,8 @@ private fun FloatingOverlayRoot(
             onMinimize = { DownloadStore.setOverlayMinimized(true) },
             onClose = { DownloadStore.hideOverlay() },
             onRequestFocusable = { needFocus -> focusableState.value = needFocus },
+            onFullScreenChange = onFullScreenChange,
+            onEnsureFitsHeight = onEnsureFitsHeight,
             onDragStart = onDragStart,
             onDragDelta = onDragDelta,
             onDragEnd = onDragEnd
@@ -472,7 +524,7 @@ private fun FloatingPill(
 
 fun openDownloadedFile(ctx: Context, task: DownloadTask) {
     if (task.savedUri.isBlank()) {
-        Toast.makeText(ctx, "File belum tersedia", Toast.LENGTH_SHORT).show()
+        Toast.makeText(ctx, "File not available yet", Toast.LENGTH_SHORT).show()
         return
     }
     DownloadStore.setOverlayMinimized(true)
@@ -484,6 +536,6 @@ fun openDownloadedFile(ctx: Context, task: DownloadTask) {
         }
         ctx.startActivity(intent)
     }.onFailure {
-        Toast.makeText(ctx, "Tidak ada aplikasi untuk membuka file ini", Toast.LENGTH_SHORT).show()
+        Toast.makeText(ctx, "No app found to open this file", Toast.LENGTH_SHORT).show()
     }
 }
