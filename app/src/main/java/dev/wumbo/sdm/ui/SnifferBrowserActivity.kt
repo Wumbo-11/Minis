@@ -387,8 +387,8 @@ private const val SMART_DARK_ON_JS = """
         s.textContent = [
             ':root { color-scheme: dark !important; }',
             'html, body { background-color: #121212 !important; color: #e4e4e7 !important; }',
-            'div, header, nav, main, article, section, aside, footer, ul, ol, li, table, thead, tbody, tr, th, td, form, fieldset, dialog { background-color: #141418 !important; color: #e4e4e7 !important; border-color: #2c2c32 !important; }',
-            'p, span, h1, h2, h3, h4, h5, h6, label, blockquote, small, strong, em, b, i { color: #e4e4e7 !important; }',
+            'div:not([style*="background-image"]), header, nav, main, article, section, aside, footer, ul, ol, li, table, thead, tbody, tr, th, td, form, fieldset, dialog { background-color: #141418 !important; color: #e4e4e7 !important; border-color: #2c2c32 !important; }',
+            'p, span, h1, h2, h3, h4, h5, h6, label, blockquote, small, strong, em, b, i, cite { color: #e4e4e7 !important; }',
             'a, a * { color: #8ab4f8 !important; }',
             'input, textarea, select, button { background-color: #222228 !important; color: #f4f4f5 !important; border-color: #3a3a44 !important; }',
             'img, video, picture, canvas, svg { background-color: transparent !important; }'
@@ -398,34 +398,16 @@ private const val SMART_DARK_ON_JS = """
 })();
 """
 
-@Suppress("DEPRECATION")
-private fun applyNativeWebDarkMode(wv: WebView, enabled: Boolean): Boolean {
+private fun applyWebDarkMode(wv: WebView, enabled: Boolean) {
     wv.setBackgroundColor(
         if (enabled) android.graphics.Color.parseColor("#121212") else android.graphics.Color.WHITE
     )
-    var nativeHandled = false
     runCatching {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(wv.settings, enabled)
-            nativeHandled = true
-        }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
-            WebSettingsCompat.setForceDark(
-                wv.settings,
-                if (enabled) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF
-            )
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
-                // Use USER_AGENT_DARKENING_ONLY so Android 9 (where system uiMode is always Light)
-                // still darkens Google and all light web pages natively via Chromium Skia.
-                WebSettingsCompat.setForceDarkStrategy(
-                    wv.settings,
-                    WebSettingsCompat.DARK_STRATEGY_USER_AGENT_DARKENING_ONLY
-                )
-            }
-            nativeHandled = true
         }
     }
-    return nativeHandled
+    wv.evaluateJavascript(if (enabled) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
 }
 
 private const val SMART_DARK_OFF_JS = """
@@ -488,12 +470,7 @@ fun EmbeddedSnifferBrowser(
 
     LaunchedEffect(webDarkEnabled, webViewRef, activeTab.id) {
         val wv = activeWebView() ?: return@LaunchedEffect
-        val nativeHandled = applyNativeWebDarkMode(wv, webDarkEnabled)
-        if (!nativeHandled) {
-            wv.evaluateJavascript(if (webDarkEnabled) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
-        } else {
-            wv.evaluateJavascript(SMART_DARK_OFF_JS, null)
-        }
+        applyWebDarkMode(wv, webDarkEnabled)
     }
 
     controller.onToggleDesktop = {
@@ -764,7 +741,7 @@ fun EmbeddedSnifferBrowser(
                                 val existing = BrowserSessionStore.webViews[tabId]
                                 if (existing != null) {
                                     (existing.parent as? ViewGroup)?.removeView(existing)
-                                    applyNativeWebDarkMode(existing, webDarkEnabled)
+                                    applyWebDarkMode(existing, webDarkEnabled)
                                     webViewRef = existing
                                     return@AndroidView existing
                                 }
@@ -773,7 +750,7 @@ fun EmbeddedSnifferBrowser(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.MATCH_PARENT
                                     )
-                                    applyNativeWebDarkMode(this, webDarkEnabled)
+                                    applyWebDarkMode(this, webDarkEnabled)
                                     setLayerType(View.LAYER_TYPE_HARDWARE, null)
                                     isNestedScrollingEnabled = false
                                     overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
@@ -837,8 +814,31 @@ fun EmbeddedSnifferBrowser(
                                             isUserGesture: Boolean,
                                             resultMsg: Message?
                                         ): Boolean {
-                                            // Block all popup/new-window ads
-                                            return false
+                                            // Block non-gesture popup ads, but allow user-clicked target="_blank" links
+                                            if (!isUserGesture || view == null) return false
+                                            val hitUrl = view.hitTestResult?.extra
+                                            if (!hitUrl.isNullOrBlank() && (hitUrl.startsWith("http://", true) || hitUrl.startsWith("https://", true))) {
+                                                if (!AdBlockEngine.shouldBlock(hitUrl)) {
+                                                    view.loadUrl(hitUrl)
+                                                }
+                                                return false
+                                            }
+                                            val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                            val tempWebView = WebView(view.context).apply {
+                                                webViewClient = object : WebViewClient() {
+                                                    override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                                                        val targetUrl = req?.url?.toString().orEmpty()
+                                                        if (targetUrl.isNotBlank() && !AdBlockEngine.shouldBlock(targetUrl)) {
+                                                            view.loadUrl(targetUrl)
+                                                        }
+                                                        runCatching { destroy() }
+                                                        return true
+                                                    }
+                                                }
+                                            }
+                                            transport.webView = tempWebView
+                                            resultMsg.sendToTarget()
+                                            return true
                                         }
 
                                         override fun onJsAlert(
@@ -953,6 +953,7 @@ fun EmbeddedSnifferBrowser(
 
                                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                             view?.evaluateJavascript(AdBlockEngine.COSMETIC_JS, null)
+                                            if (view != null) applyWebDarkMode(view, webDarkEnabled)
                                         }
 
                                         override fun onPageFinished(view: WebView?, url: String?) {
@@ -967,12 +968,7 @@ fun EmbeddedSnifferBrowser(
                                                 }
                                             }
                                             view?.evaluateJavascript(AdBlockEngine.COSMETIC_JS, null)
-                                            if (view != null) {
-                                                val nativeHandled = applyNativeWebDarkMode(view, webDarkEnabled)
-                                                if (!nativeHandled) {
-                                                    view.evaluateJavascript(if (webDarkEnabled) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
-                                                }
-                                            }
+                                            if (view != null) applyWebDarkMode(view, webDarkEnabled)
                                             if (controller.isDesktopMode) {
                                                 view?.evaluateJavascript(
                                                     "(function(){var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}m.content='width=1280, initial-scale=0.35, user-scalable=yes';})();",
