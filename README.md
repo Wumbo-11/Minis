@@ -15,6 +15,16 @@
 
 ---
 
+## 📸 Screenshots
+
+<p align="center">
+  <img src="docs/screenshot-downloads.jpg" alt="Minis Downloads Tab" width="31%" />
+  <img src="docs/screenshot-browser.jpg" alt="Minis AdBlock & Media Sniffer Browser" width="31%" />
+  <img src="docs/screenshot-settings.jpg" alt="Minis Settings & Themes" width="31%" />
+</p>
+
+---
+
 ## ✨ Features
 
 ### 🚀 High-Speed Multi-Thread Download Engine
