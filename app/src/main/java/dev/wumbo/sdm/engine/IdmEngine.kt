@@ -2,6 +2,8 @@ package dev.wumbo.sdm.engine
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -21,15 +23,16 @@ import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.RandomAccessFile
 import java.net.InetAddress
+import java.net.Socket
 import java.net.URLDecoder
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -39,20 +42,40 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.SocketFactory
 import kotlin.concurrent.thread
 
 /**
- * SDM IDM-style multi-thread downloader engine:
- * - 4..32 parallel HTTP Range connections
- * - Dynamic Work-Stealing: finished workers split the largest active segment in half
- * - Slow-Segment Rescue: stalled connections are recycled and resumed automatically
- * - Persistent per-segment checkpoints (state.meta) for true Pause/Resume
- * - High-frequency SpeedSampler & SegmentSnapshot telemetry for 60-120fps UI
+ * Minis Hyper-IDM Engine v2:
+ * - True 4..32 parallel HTTP Range connections (down to 128 KB/segment so even 10 MB files run full 32T)
+ * - Aggressive Dynamic Work-Stealing: finished workers immediately bisect the largest remaining segment
+ * - Proactive Slow-Segment Rescue (3.5s grace / 2.5s stall / <25% avg speed auto-recycle)
+ * - Single shared thread-safe FileChannel (pwrite) + 512 KB write-coalescing + 512 KB SO_RCVBUF TCP_NODELAY
+ * - Built-in DoH DNS (Cloudflare / Google / AdGuard) + automatic expired CDN URL refresh on resume
+ * - Persistent checkpoints in filesDir/work/ surviving app updates & restarts
+ * - Automatic handoff to native C++ aria2-next for Magnet & .torrent downloads
  */
 object IdmEngine {
-    private const val MIN_SPLIT_BYTES = 512L * 1024L
-    private const val MIN_INITIAL_SEG_BYTES = 256L * 1024L
+    private const val MIN_SPLIT_BYTES = 128L * 1024L
+    private const val MIN_INITIAL_SEG_BYTES = 128L * 1024L
     private const val DEFAULT_UA = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+
+    private val highThroughputSocketFactory = object : SocketFactory() {
+        private val delegate = getDefault()
+        private fun tune(s: Socket): Socket = s.apply {
+            runCatching {
+                tcpNoDelay = true
+                receiveBufferSize = 512 * 1024
+            }
+        }
+        override fun createSocket(): Socket = tune(delegate.createSocket())
+        override fun createSocket(host: String?, port: Int): Socket = tune(delegate.createSocket(host, port))
+        override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket =
+            tune(delegate.createSocket(host, port, localHost, localPort))
+        override fun createSocket(host: InetAddress?, port: Int): Socket = tune(delegate.createSocket(host, port))
+        override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
+            tune(delegate.createSocket(address, port, localAddress, localPort))
+    }
 
     private val dohBootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -97,18 +120,19 @@ object IdmEngine {
 
     private val client: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
-            maxRequests = 96
-            maxRequestsPerHost = 32
+            maxRequests = 128
+            maxRequestsPerHost = 64
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .dns(customDns)
-            // Force HTTP/1.1 so each segment opens a dedicated TCP connection (true IDM-style parallel sockets)
+            .socketFactory(highThroughputSocketFactory)
+            // Force HTTP/1.1 so each segment opens a dedicated TCP socket (true IDM-style parallel bandwidth saturation)
             .protocols(listOf(Protocol.HTTP_1_1))
-            .connectionPool(ConnectionPool(32, 2, TimeUnit.MINUTES))
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(64, 3, TimeUnit.MINUTES))
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -171,16 +195,27 @@ object IdmEngine {
         DownloadStore.removeTask(taskId)
     }
 
+    private fun isOnWifi(ctx: Context): Boolean {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
     fun start(
         ctx: Context,
         taskId: Long,
         onComplete: (DownloadTask) -> Unit = {}
     ) {
-        if (Aria2Engine.isAvailable(ctx) && Aria2Engine.start(ctx, taskId, onComplete)) {
+        val task = DownloadStore.getTask(taskId) ?: return
+        val lowerUrl = task.url.lowercase()
+        val isTorrentOrMagnet = lowerUrl.startsWith("magnet:") || lowerUrl.contains(".torrent")
+        // Use native aria2-next for Magnet/Torrent; use Hyper-IDM Engine v2 for HTTP/HTTPS direct downloads
+        if (isTorrentOrMagnet && Aria2Engine.isAvailable(ctx) && Aria2Engine.start(ctx, taskId, onComplete)) {
             return
         }
         if (activeRuns.containsKey(taskId)) return
-        val task = DownloadStore.getTask(taskId) ?: return
         val run = ActiveRun()
         activeRuns[taskId] = run
 
@@ -217,6 +252,17 @@ object IdmEngine {
     ) {
         val dir = workDir(ctx, initialTask.id).apply { mkdirs() }
         val settings = SdmPrefs.settings.value
+        if (settings.wifiOnly && !isOnWifi(ctx)) {
+            DownloadStore.updateTask(initialTask.id) {
+                it.copy(
+                    state = DownloadState.PAUSED,
+                    speedBytesPerSec = 0.0,
+                    activeConnections = 0,
+                    error = "Waiting for Wi-Fi (Wi-Fi Only enabled)"
+                )
+            }
+            return
+        }
         val wantThreads = settings.threads.coerceIn(4, 32)
         val autoRescue = settings.autoRescue
 
@@ -359,13 +405,13 @@ object IdmEngine {
                 if (now - lastMetaSave >= 1500L) {
                     lastMetaSave = now
                     saveMeta(dir, probe.finalUrl, total, segments)
-                    // Relative slow-segment rescue (IDM PC style) with 10s startup grace period
-                    if (autoRescue && conns > 1 && speed > 150_000.0) {
+                    // Aggressive proactive Slow-Segment Rescue (3.5s grace / 2.5s stall / <25% avg speed)
+                    if (autoRescue && conns > 1 && speed > 80_000.0) {
                         val avgSegSpeed = speed / conns.toDouble()
                         for (s in segments) {
-                            if (!s.isDone && s.state == SegmentState.ACTIVE && s.remaining > 256L * 1024L && (now - s.startedMs > 10_000L)) {
+                            if (!s.isDone && s.state == SegmentState.ACTIVE && s.remaining > 128L * 1024L && (now - s.startedMs > 3_500L)) {
                                 val segSpd = s.segSampler.speedBytesPerSec(now)
-                                if (now - s.lastProgressMs > 5000L || (segSpd < avgSegSpeed * 0.15 && segSpd > 0.0)) {
+                                if (now - s.lastProgressMs > 2500L || (segSpd < avgSegSpeed * 0.25 && segSpd > 0.0)) {
                                     s.rescueRequested = true
                                 }
                             }
@@ -377,58 +423,63 @@ object IdmEngine {
             }
         }
 
-        // Launch initial segment workers
-        val pendingWorkers = AtomicInteger(0)
-        val allDoneLatch = CountDownLatch(1)
+        // Single shared thread-safe FileChannel (POSIX pwrite) for all 4..32 workers
+        RandomAccessFile(tmpFile, "rw").use { sharedRaf ->
+            val sharedChannel = sharedRaf.channel
 
-        fun launchWorker(seg: Segment) {
-            if (seg.isDone || run.cancelFlag.get() || fatalError.get()) return
-            pendingWorkers.incrementAndGet()
-            pool.execute {
-                activeConns.incrementAndGet()
-                var completedNormally = false
-                try {
-                    downloadSegmentLoop(
-                        task = initialTask,
-                        url = probe.finalUrl,
-                        seg = seg,
-                        tmpFile = tmpFile,
-                        sampler = sampler,
-                        run = run,
-                        autoRescue = autoRescue
-                    )
-                    completedNormally = seg.isDone
-                } catch (e: Throwable) {
-                    if (!run.cancelFlag.get() && !seg.isDone) {
-                        fatalError.set(true)
-                        errorMsg.set(e.message ?: "Kesalahan segmen")
-                    }
-                } finally {
-                    activeConns.decrementAndGet()
-                    if (completedNormally) {
-                        seg.state = SegmentState.DONE
-                        // Dynamic Work-Stealing: split the largest active segment!
-                        if (!run.cancelFlag.get() && !fatalError.get()) {
-                            stealWork(segments, nextSegId)?.let { stolen ->
-                                launchWorker(stolen)
+            // Launch initial segment workers
+            val pendingWorkers = AtomicInteger(0)
+            val allDoneLatch = CountDownLatch(1)
+
+            fun launchWorker(seg: Segment) {
+                if (seg.isDone || run.cancelFlag.get() || fatalError.get()) return
+                pendingWorkers.incrementAndGet()
+                pool.execute {
+                    activeConns.incrementAndGet()
+                    var completedNormally = false
+                    try {
+                        downloadSegmentLoop(
+                            task = initialTask,
+                            url = probe.finalUrl,
+                            seg = seg,
+                            channel = sharedChannel,
+                            sampler = sampler,
+                            run = run,
+                            autoRescue = autoRescue
+                        )
+                        completedNormally = seg.isDone
+                    } catch (e: Throwable) {
+                        if (!run.cancelFlag.get() && !seg.isDone) {
+                            fatalError.set(true)
+                            errorMsg.set(e.message ?: "Segment error")
+                        }
+                    } finally {
+                        activeConns.decrementAndGet()
+                        if (completedNormally) {
+                            seg.state = SegmentState.DONE
+                            // Dynamic Work-Stealing: immediately bisect the largest remaining active segment!
+                            if (!run.cancelFlag.get() && !fatalError.get()) {
+                                stealWork(segments, nextSegId)?.let { stolen ->
+                                    launchWorker(stolen)
+                                }
                             }
                         }
-                    }
-                    if (pendingWorkers.decrementAndGet() <= 0) {
-                        allDoneLatch.countDown()
+                        if (pendingWorkers.decrementAndGet() <= 0) {
+                            allDoneLatch.countDown()
+                        }
                     }
                 }
             }
-        }
 
-        val initialToRun = segments.filter { !it.isDone }
-        if (initialToRun.isEmpty()) {
-            allDoneLatch.countDown()
-        } else {
-            for (s in initialToRun) launchWorker(s)
-        }
+            val initialToRun = segments.filter { !it.isDone }
+            if (initialToRun.isEmpty()) {
+                allDoneLatch.countDown()
+            } else {
+                for (s in initialToRun) launchWorker(s)
+            }
 
-        allDoneLatch.await()
+            allDoneLatch.await()
+        }
         monitorDone.set(true)
         runCatching { monitorThread.join(500) }
         saveMeta(dir, probe.finalUrl, total, segments)
@@ -500,80 +551,89 @@ object IdmEngine {
         task: DownloadTask,
         url: String,
         seg: Segment,
-        tmpFile: File,
+        channel: FileChannel,
         sampler: SpeedSampler,
         run: ActiveRun,
         autoRescue: Boolean
     ) {
+        var currentUrl = url
         var retries = 0
-        val maxRetries = 6
+        val maxRetries = 8
+        val buf = ByteArray(128 * 1024)
+        val writeBuf = ByteArray(512 * 1024)
         while (!seg.isDone && !run.cancelFlag.get()) {
             seg.state = if (retries > 0) SegmentState.RESCUING else SegmentState.ACTIVE
             val rangeEnd = seg.end
-            val req = buildRequest(url, task)
+            val req = buildRequest(currentUrl, task)
                 .header("Range", "bytes=${seg.current}-$rangeEnd")
+                .header("Accept-Encoding", "identity")
+                .header("Connection", "keep-alive")
                 .build()
 
             try {
                 client.newCall(req).execute().use { resp ->
+                    if (resp.code == 403 || resp.code == 410) {
+                        // Refresh expired CDN redirect URL automatically from permanent task.url
+                        val refreshed = runCatching { probeUrl(task).finalUrl }.getOrNull()
+                        if (!refreshed.isNullOrBlank() && refreshed != currentUrl) {
+                            currentUrl = refreshed
+                            throw IllegalStateException("CDN URL refreshed")
+                        }
+                    }
                     if (!resp.isSuccessful && resp.code != 206) {
                         throw IllegalStateException("HTTP ${resp.code}")
                     }
                     val body = resp.body ?: throw IllegalStateException("Empty body")
                     val stream = body.byteStream()
-                    val buf = ByteArray(64 * 1024)
-                    val writeBuf = ByteArray(256 * 1024)
                     var writePos = 0
                     seg.rescueRequested = false
 
-                    RandomAccessFile(tmpFile, "rw").use { raf ->
-                        val channel = raf.channel
-                        var filePos = seg.current
-                        fun flushWriteBuf() {
-                            if (writePos > 0) {
-                                val bb = ByteBuffer.wrap(writeBuf, 0, writePos)
+                    var filePos = seg.current
+                    fun flushWriteBuf() {
+                        if (writePos > 0) {
+                            val bb = ByteBuffer.wrap(writeBuf, 0, writePos)
+                            while (bb.hasRemaining()) {
                                 channel.write(bb, filePos)
-                                filePos += writePos.toLong()
-                                seg.current = filePos
-                                writePos = 0
+                                filePos = seg.current + bb.position()
+                            }
+                            seg.current = filePos
+                            writePos = 0
+                        }
+                    }
+                    try {
+                        var lastReadCheck = System.currentTimeMillis()
+                        while (!seg.isDone && !run.cancelFlag.get()) {
+                            if (autoRescue && seg.rescueRequested) {
+                                flushWriteBuf()
+                                throw IllegalStateException("Relative slow-segment rescue")
+                            }
+                            val maxAllowed = (seg.end - (filePos + writePos.toLong()) + 1L).coerceAtMost(buf.size.toLong()).toInt()
+                            if (maxAllowed <= 0) break
+                            val n = stream.read(buf, 0, maxAllowed)
+                            if (n == -1) break
+                            if (n > 0) {
+                                if (writePos + n > writeBuf.size) {
+                                    flushWriteBuf()
+                                }
+                                System.arraycopy(buf, 0, writeBuf, writePos, n)
+                                writePos += n
+                                if (writePos >= writeBuf.size) {
+                                    flushWriteBuf()
+                                }
+                                val now = System.currentTimeMillis()
+                                seg.lastProgressMs = now
+                                seg.state = SegmentState.ACTIVE
+                                sampler.record(n.toLong(), now)
+                                seg.segSampler.record(n.toLong(), now)
+                                retries = 0
+                                lastReadCheck = now
+                            } else if (autoRescue && System.currentTimeMillis() - lastReadCheck > 2800L) {
+                                flushWriteBuf()
+                                throw IllegalStateException("Slow segment stall")
                             }
                         }
-                        try {
-                            var lastReadCheck = System.currentTimeMillis()
-                            while (!seg.isDone && !run.cancelFlag.get()) {
-                                if (autoRescue && seg.rescueRequested) {
-                                    flushWriteBuf()
-                                    throw IllegalStateException("Relative slow-segment rescue")
-                                }
-                                val pendingTotal = writePos + 0L
-                                val maxAllowed = (seg.end - (filePos + pendingTotal) + 1L).coerceAtMost(buf.size.toLong()).toInt()
-                                if (maxAllowed <= 0) break
-                                val n = stream.read(buf, 0, maxAllowed)
-                                if (n == -1) break
-                                if (n > 0) {
-                                    if (writePos + n > writeBuf.size) {
-                                        flushWriteBuf()
-                                    }
-                                    System.arraycopy(buf, 0, writeBuf, writePos, n)
-                                    writePos += n
-                                    if (writePos >= writeBuf.size) {
-                                        flushWriteBuf()
-                                    }
-                                    val now = System.currentTimeMillis()
-                                    seg.lastProgressMs = now
-                                    seg.state = SegmentState.ACTIVE
-                                    sampler.record(n.toLong(), now)
-                                    seg.segSampler.record(n.toLong(), now)
-                                    retries = 0
-                                    lastReadCheck = now
-                                } else if (autoRescue && System.currentTimeMillis() - lastReadCheck > 4500L) {
-                                    flushWriteBuf()
-                                    throw IllegalStateException("Slow segment stall")
-                                }
-                            }
-                        } finally {
-                            flushWriteBuf()
-                        }
+                    } finally {
+                        flushWriteBuf()
                     }
                 }
             } catch (e: Throwable) {
@@ -581,7 +641,7 @@ object IdmEngine {
                 retries++
                 if (retries > maxRetries) throw e
                 seg.state = SegmentState.RESCUING
-                Thread.sleep((350L * retries).coerceAtMost(2500L))
+                Thread.sleep((220L * retries).coerceAtMost(1800L))
             }
         }
     }
@@ -768,14 +828,9 @@ object IdmEngine {
     }
 
     private fun calculateSegmentCount(totalBytes: Long, wantThreads: Int): Int {
-        val smartCap = when {
-            totalBytes < 2L * 1024L * 1024L -> 2
-            totalBytes < 10L * 1024L * 1024L -> 4
-            totalBytes < 40L * 1024L * 1024L -> 8
-            else -> wantThreads
-        }
+        // Honor user's exact configured thread count (4..32T) down to 128 KB/segment so even 10 MB files run full 32T
         val maxBySize = (totalBytes / MIN_INITIAL_SEG_BYTES).toInt().coerceAtLeast(1)
-        return wantThreads.coerceAtMost(smartCap).coerceAtMost(maxBySize).coerceIn(1, 32)
+        return wantThreads.coerceAtMost(maxBySize).coerceIn(1, 32)
     }
 
     internal fun isHtmlFile(file: File): Boolean {
