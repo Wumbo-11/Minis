@@ -183,13 +183,13 @@ fun MultiSegmentBar(
                         }
                     }
 
-                    // Segment split boundary marker (IDM pink line)
+                    // Clean subtle segment boundary divider matching configured thread count
                     if (seg.start > 0L) {
                         drawLine(
-                            color = splitPink.copy(alpha = 0.75f),
+                            color = Color.Black.copy(alpha = 0.55f),
                             start = Offset(segStartX, 0f),
                             end = Offset(segStartX, h),
-                            strokeWidth = 1.5f
+                            strokeWidth = if (segments.size > 16) 1.2f else 2.0f
                         )
                     }
                 }

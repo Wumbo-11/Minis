@@ -236,7 +236,20 @@ object Aria2Engine {
             return
         }
         val wantSplit = settings.threads.coerceIn(4, 32)
-        val perServer = wantSplit.coerceIn(1, 16)
+        // Adaptive split cap only for tiny files (< wantSplit MB) so TLS handshakes don't slow small downloads
+        val effectiveSplit = if (probe.totalBytes > 0L) {
+            minOf(wantSplit, ((probe.totalBytes + 1_048_575L) / 1_048_576L).toInt().coerceAtLeast(1))
+        } else {
+            wantSplit
+        }
+        // aria2-next supports up to 32+ connections per server — match split 1:1 to avoid 32T piece thrashing
+        val perServer = effectiveSplit.coerceIn(1, 32)
+        val adaptiveMinSplit = when {
+            probe.totalBytes in 1L..(16L * 1024L * 1024L) -> "1M"
+            probe.totalBytes in (16L * 1024L * 1024L + 1L)..(128L * 1024L * 1024L) -> "2M"
+            probe.totalBytes > 128L * 1024L * 1024L -> "4M"
+            else -> "1M"
+        }
         val ua = initialTask.userAgent.ifBlank { DEFAULT_UA }
 
         DownloadStore.updateTask(initialTask.id, persist = true) {
@@ -257,10 +270,12 @@ object Aria2Engine {
             "--rpc-listen-port=${run.port}",
             "--rpc-secret=${run.secret}",
             "--max-connection-per-server=$perServer",
-            "--split=$wantSplit",
-            "--min-split-size=512K",
-            "--stream-piece-selector=geom",
-            "--disk-cache=16M",
+            "--split=$effectiveSplit",
+            "--min-split-size=$adaptiveMinSplit",
+            "--stream-piece-selector=default",
+            "--optimize-concurrent-downloads=true",
+            "--disk-cache=32M",
+            "--socket-recv-buffer-size=1M",
             "--file-allocation=none",
             "--continue=true",
             "--allow-overwrite=true",
@@ -268,7 +283,7 @@ object Aria2Engine {
             "--auto-save-interval=2",
             "--check-certificate=false",
             "--content-disposition-default-utf8=true",
-            "--enable-http-pipelining=true",
+            "--enable-http-pipelining=false",
             "--reuse-uri=true",
             "--async-dns=false",
             "--max-tries=0",
@@ -321,8 +336,8 @@ object Aria2Engine {
             .put("dir", dir.absolutePath)
             .put("continue", "true")
             .put("max-connection-per-server", perServer.toString())
-            .put("split", wantSplit.toString())
-            .put("min-split-size", "512K")
+            .put("split", effectiveSplit.toString())
+            .put("min-split-size", adaptiveMinSplit)
             .put("bt-stop-timeout", "120")
             .put("seed-time", "0")
         val hasRealName = !isMagnet && resolvedName.contains('.')
@@ -362,7 +377,7 @@ object Aria2Engine {
                 val pieceLength = statusResp.optString("pieceLength").toLongOrNull()?.takeIf { it > 0L } ?: (1024L * 1024L)
                 val bitfield = statusResp.optString("bitfield")
                 val eta = if (total > 0L && speed > 100.0) ((total - completed).coerceAtLeast(0L) / speed).toLong() else -1L
-                val segs = buildSegmentsFromBitfield(bitfield, pieceLength, total, completed, status == "active")
+                val segs = buildSegmentsFromBitfield(bitfield, pieceLength, total, completed, status == "active", effectiveSplit)
 
                 DownloadStore.updateTelemetry(
                     id = initialTask.id,
@@ -495,7 +510,8 @@ object Aria2Engine {
         pieceLength: Long,
         total: Long,
         completed: Long,
-        isActive: Boolean
+        isActive: Boolean,
+        targetBuckets: Int
     ): List<SegmentSnapshot> {
         if (total <= 0L) return emptyList()
         val totalPieces = ((total + pieceLength - 1L) / pieceLength).toInt().coerceAtLeast(1)
@@ -528,7 +544,8 @@ object Aria2Engine {
         val doneBytesFromBits = (totalDonePieces.toLong() * pieceLength).coerceAtMost(total)
         val inFlightBytes = (completed - doneBytesFromBits).coerceAtLeast(0L)
 
-        val bucketCount = totalPieces.coerceIn(1, 20)
+        // Match visual segment count directly to configured thread count (e.g. 4T -> 4 segments, 8T -> 8, 16T -> 16, 32T -> 32)
+        val bucketCount = targetBuckets.coerceIn(1, totalPieces.coerceAtLeast(1)).coerceAtMost(32)
         val list = ArrayList<SegmentSnapshot>(bucketCount)
         val bucketCompleted = LongArray(bucketCount)
         val bucketTotal = LongArray(bucketCount)
