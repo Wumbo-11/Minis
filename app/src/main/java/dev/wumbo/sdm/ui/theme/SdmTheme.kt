@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import dev.wumbo.sdm.data.PaletteStyle
 import dev.wumbo.sdm.data.SdmPrefs
 import dev.wumbo.sdm.data.ThemeMode
+import dev.wumbo.sdm.data.WindowSkin
 
 private val OceanLight = lightColorScheme(
     primary = Color(0xFF006874),
@@ -120,6 +121,66 @@ private val IdmDark = darkColorScheme(
     surfaceVariant = Color(0xFF263147)
 )
 
+private val HackerCrtScheme = darkColorScheme(
+    primary = Color(0xFF00FF66),
+    onPrimary = Color(0xFF020A04),
+    primaryContainer = Color(0xFF0B3B1D),
+    onPrimaryContainer = Color(0xFF86EFAC),
+    secondary = Color(0xFF22C55E),
+    onSecondary = Color(0xFF020A04),
+    secondaryContainer = Color(0xFF0E3A1E),
+    onSecondaryContainer = Color(0xFFBBF7D0),
+    tertiary = Color(0xFF00E5FF),
+    background = Color(0xFF020804),
+    onBackground = Color(0xFF00FF66),
+    surface = Color(0xFF030B05),
+    onSurface = Color(0xFF00FF66),
+    surfaceVariant = Color(0xFF092413),
+    onSurfaceVariant = Color(0xFF4ADE80),
+    outline = Color(0xFF00CC52),
+    outlineVariant = Color(0xFF15803D)
+)
+
+private val Win7AeroScheme = darkColorScheme(
+    primary = Color(0xFF38BDF8),
+    onPrimary = Color(0xFF031926),
+    primaryContainer = Color(0xFF0C4A6E),
+    onPrimaryContainer = Color(0xFFE0F2FE),
+    secondary = Color(0xFF4ADE80),
+    onSecondary = Color(0xFF052E16),
+    secondaryContainer = Color(0xFF14532D),
+    onSecondaryContainer = Color(0xFFDCFCE7),
+    tertiary = Color(0xFF7DD3FC),
+    background = Color(0xFF0B1C2E),
+    onBackground = Color(0xFFF0F9FF),
+    surface = Color(0xFF0F253D),
+    onSurface = Color(0xFFF0F9FF),
+    surfaceVariant = Color(0xFF1A3A5C),
+    onSurfaceVariant = Color(0xFFBAE6FD),
+    outline = Color(0xFF7DD3FC),
+    outlineVariant = Color(0xFF38BDF8)
+)
+
+private val WinXpLunaScheme = lightColorScheme(
+    primary = Color(0xFF0054E3),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFD6E4FF),
+    onPrimaryContainer = Color(0xFF0A246A),
+    secondary = Color(0xFF3C9F32),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD8F3D4),
+    onSecondaryContainer = Color(0xFF14532D),
+    tertiary = Color(0xFFD93B2B),
+    background = Color(0xFFECE9D8),
+    onBackground = Color(0xFF111827),
+    surface = Color(0xFFECE9D8),
+    onSurface = Color(0xFF111827),
+    surfaceVariant = Color(0xFFDCD8C0),
+    onSurfaceVariant = Color(0xFF374151),
+    outline = Color(0xFF7F9DB9),
+    outlineVariant = Color(0xFF9CB4CC)
+)
+
 private val ExpressiveShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
     small = RoundedCornerShape(14.dp),
@@ -164,19 +225,24 @@ fun SdmTheme(content: @Composable () -> Unit) {
         PaletteStyle.IDM_CLASSIC -> if (dark) IdmDark else IdmLight
     }
 
-    val scheme = if (isAmoled) {
-        baseScheme.copy(
-            background = Color.Black,
-            surface = Color.Black,
-            surfaceVariant = Color(0xFF141414),
-            surfaceContainer = Color(0xFF0A0A0A),
-            surfaceContainerLow = Color.Black,
-            surfaceContainerHigh = Color(0xFF161616),
-            onSurface = Color.White,
-            onBackground = Color.White
-        )
-    } else {
-        baseScheme
+    val scheme = when (settings.windowSkin) {
+        WindowSkin.RETRO_CRT -> HackerCrtScheme
+        WindowSkin.WIN7_AERO -> Win7AeroScheme
+        WindowSkin.WIN_XP -> WinXpLunaScheme
+        else -> if (isAmoled) {
+            baseScheme.copy(
+                background = Color.Black,
+                surface = Color.Black,
+                surfaceVariant = Color(0xFF141414),
+                surfaceContainer = Color(0xFF0A0A0A),
+                surfaceContainerLow = Color.Black,
+                surfaceContainerHigh = Color(0xFF161616),
+                onSurface = Color.White,
+                onBackground = Color.White
+            )
+        } else {
+            baseScheme
+        }
     }
 
     MaterialTheme(

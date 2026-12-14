@@ -77,6 +77,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -152,6 +153,10 @@ fun SdmFloatingCard(
     val pagerState = rememberPagerState(initialPage = desiredTab.coerceIn(0, 3), pageCount = { 4 })
     var showAddBar by remember { mutableStateOf(false) }
     var showBrowserTools by remember { mutableStateOf(false) }
+    var showXpStartMenu by remember { mutableStateOf(false) }
+    var matrixOverdrive by remember { mutableStateOf(false) }
+    var aeroPeek by remember { mutableStateOf(false) }
+    var win11SnapIdx by remember { mutableStateOf(0) }
     val browserController = remember { BrowserController() }
     var browserMounted by remember { mutableStateOf(pagerState.currentPage == 0 || BrowserSessionStore.webViews.isNotEmpty()) }
     var isResizing by remember { mutableStateOf(false) }
@@ -247,6 +252,7 @@ fun SdmFloatingCard(
         modifier = modifier
             .then(if (activeFullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
             .padding(horizontal = cardHPad)
+            .alpha(if (skin == WindowSkin.WIN7_AERO && aeroPeek) 0.18f else 1f)
             .clip(RoundedCornerShape(cardCorner)),
         shape = RoundedCornerShape(cardCorner),
         color = cardSurfaceColor,
@@ -262,37 +268,12 @@ fun SdmFloatingCard(
                     modifier = Modifier.matchParentSize()
                 )
             }
-            // OS Skin Atmospheric Overlays (Windows 7 Aero Diagonal Gloss / Retro CRT Scanlines)
-            if (skin == WindowSkin.WIN7_AERO) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    Color(0xFFBAE6FD).copy(alpha = 0.14f),
-                                    Color.Transparent,
-                                    Color(0xFF38BDF8).copy(alpha = 0.10f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                )
-            } else if (skin == WindowSkin.RETRO_CRT) {
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    val step = 3.dp.toPx()
-                    var y = 0f
-                    while (y < size.height) {
-                        drawLine(
-                            color = Color(0xFF00FF66).copy(alpha = 0.055f),
-                            start = Offset(0f, y),
-                            end = Offset(size.width, y),
-                            strokeWidth = 1f
-                        )
-                        y += step
-                    }
-                }
-            }
+            // Living OS Skin GPU Effects (Hacker Matrix Code Rain + Scanline Sweep / Win 7 Aero Shimmer)
+            SkinEffectsOverlay(
+                skin = skin,
+                overdrive = matrixOverdrive,
+                modifier = Modifier.matchParentSize()
+            )
             Column(
                 modifier = Modifier
                     .then(if (activeFullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
@@ -359,6 +340,28 @@ fun SdmFloatingCard(
                                         scope.launch { pagerState.animateScrollToPage(0) }
                                     }
                                 }
+                        )
+                    }
+                }
+
+                // Windows XP Classic Green "start" Button (opens Mini Start Menu!)
+                if (skin == WindowSkin.WIN_XP) {
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 12.dp, bottomEnd = 12.dp),
+                        color = Color(0xFF3C9F32),
+                        border = BorderStroke(1.dp, Color(0xFFA7F3D0).copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .clickable { showXpStartMenu = !showXpStartMenu }
+                    ) {
+                        Text(
+                            text = "start",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -470,7 +473,7 @@ fun SdmFloatingCard(
                         ) {
                             Text(
                                 text = label,
-                                fontSize = 11.sp,
+                                fontSize = if (skin == WindowSkin.RETRO_CRT) 10.sp else 11.sp,
                                 fontFamily = if (skin == WindowSkin.RETRO_CRT) FontFamily.Monospace else FontFamily.Default,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = when {
@@ -479,7 +482,32 @@ fun SdmFloatingCard(
                                     selected -> MaterialTheme.colorScheme.onPrimary
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(
+                                    horizontal = if (skin == WindowSkin.RETRO_CRT || skin == WindowSkin.WIN_XP) 5.dp else 7.dp,
+                                    vertical = 4.dp
+                                ),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                // macOS Live Speed Pill when downloading
+                if (skin == WindowSkin.MACOS) {
+                    val liveSpd = activeTasks.sumOf { it.speedBytesPerSec }
+                    if (liveSpd > 1024.0) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            modifier = Modifier.padding(end = 4.dp)
+                        ) {
+                            Text(
+                                text = Formatters.formatSpeedExact(liveSpd),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -504,9 +532,61 @@ fun SdmFloatingCard(
                 }
 
                 if (showOverlayControls && skin != WindowSkin.MACOS) {
-                    IconButton(
-                        onClick = onMinimize,
-                        modifier = Modifier.size(26.dp)
+                    // Windows 11 Snap Layout Button (cycles Compact -> Half -> Full Screen)
+                    if (skin == WindowSkin.WIN11) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable {
+                                    win11SnapIdx = (win11SnapIdx + 1) % 3
+                                    when (win11SnapIdx) {
+                                        0 -> {
+                                            BrowserSessionStore.isBrowserFullScreen = false
+                                            BrowserSessionStore.browserHeightDp = 280f
+                                            BrowserSessionStore.otherTabsDeltaDp = -40f
+                                        }
+                                        1 -> {
+                                            BrowserSessionStore.isBrowserFullScreen = false
+                                            BrowserSessionStore.browserHeightDp = 440f
+                                            BrowserSessionStore.otherTabsDeltaDp = 120f
+                                        }
+                                        2 -> {
+                                            if (pagerState.currentPage == 0) {
+                                                BrowserSessionStore.isBrowserFullScreen = true
+                                            } else {
+                                                BrowserSessionStore.otherTabsDeltaDp = 240f
+                                            }
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("□", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+
+                    // Minimize button (long-press on Win 7 Aero activates Aero Peek transparency!)
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .combinedClickable(
+                                onClick = {
+                                    if (aeroPeek) aeroPeek = false else onMinimize()
+                                },
+                                onLongClick = {
+                                    if (skin == WindowSkin.WIN7_AERO) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        aeroPeek = !aeroPeek
+                                        Toast.makeText(
+                                            ctx,
+                                            if (aeroPeek) "Aero Peek ON (tap ─ to restore)" else "Aero Peek OFF",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Rounded.Minimize,
@@ -548,6 +628,85 @@ fun SdmFloatingCard(
                                 tint = if (skin == WindowSkin.RETRO_CRT) Color(0xFF00FF66) else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(17.dp)
                             )
+                        }
+                    }
+                }
+            }
+
+            // Hacker CRT Exclusive Live Terminal Bar (tap to toggle Matrix Overdrive!)
+            if (skin == WindowSkin.RETRO_CRT) {
+                val liveSpd = activeTasks.sumOf { it.speedBytesPerSec }
+                val runningCnt = activeTasks.count { it.state == DownloadState.RUNNING }
+                val consoleText = if (runningCnt > 0) {
+                    "> [ACTIVE:$runningCnt] ${settings.threads}T :: ${Formatters.formatSpeedExact(liveSpd)} :: ${if (matrixOverdrive) "OVERDRIVE" else "NOMINAL"}"
+                } else {
+                    "> MINIS.EXE READY // ${settings.threads}T // TAP FOR ${if (matrixOverdrive) "NORMAL" else "OVERDRIVE"}"
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 5.dp)
+                        .background(Color(0xFF061F0D))
+                        .clickable { matrixOverdrive = !matrixOverdrive }
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = consoleText,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = if (matrixOverdrive) Color(0xFFBBF7D0) else Color(0xFF00FF66),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Windows XP Exclusive Mini Start Menu
+            AnimatedVisibility(visible = skin == WindowSkin.WIN_XP && showXpStartMenu) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color(0xFFECE9D8),
+                    border = BorderStroke(1.5.dp, Color(0xFF0054E3)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val xpActions = listOf(
+                            "+ New Download" to { showXpStartMenu = false; showAddBar = true },
+                            "Browser" to { showXpStartMenu = false; browserMounted = true; scope.launch { pagerState.animateScrollToPage(0) } },
+                            (if (settings.wifiOnly) "Wi-Fi Only: ON" else "Wi-Fi Only: OFF") to {
+                                SdmPrefs.update { it.copy(wifiOnly = !it.wifiOnly) }
+                            },
+                            "Clear Radar" to { RadarStore.clear(); showXpStartMenu = false },
+                            "Check Updates" to {
+                                showXpStartMenu = false
+                                UpdateChecker.checkInBackground(ctx, force = true)
+                                Toast.makeText(ctx, "Checking updates...", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                        xpActions.forEach { (label, act) ->
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = Color(0xFF0054E3),
+                                modifier = Modifier.clickable { act() }
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
                 }

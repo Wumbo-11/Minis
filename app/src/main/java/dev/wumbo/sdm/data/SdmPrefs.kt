@@ -50,7 +50,7 @@ enum class WindowSkin(val label: String) {
     WIN11("Win 11"),
     WIN7_AERO("Win 7 Aero"),
     WIN_XP("Win XP"),
-    RETRO_CRT("Retro CRT")
+    RETRO_CRT("Hacker CRT")
 }
 
 data class SdmSettings(
