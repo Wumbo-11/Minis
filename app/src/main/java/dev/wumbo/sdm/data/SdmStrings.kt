@@ -74,7 +74,10 @@ data class SdmStrings(
     val fullScreenBtn: String,
     val exitFullBtn: String,
     val closeMenuBtn: String,
-    val savedToast: String
+    val savedToast: String,
+    val updateAvailable: String,
+    val updateBtn: String,
+    val checkUpdateBtn: String
 ) {
     fun themeLabel(mode: ThemeMode): String = when (mode) {
         ThemeMode.SYSTEM -> themeSystem
@@ -165,7 +168,10 @@ private val IdStrings = SdmStrings(
     fullScreenBtn = "Layar Penuh",
     exitFullBtn = "Ukuran Normal",
     closeMenuBtn = "Tutup Menu",
-    savedToast = "Tersimpan"
+    savedToast = "Tersimpan",
+    updateAvailable = "Pembaruan tersedia",
+    updateBtn = "Unduh",
+    checkUpdateBtn = "Cek Pembaruan"
 )
 
 private val EnStrings = SdmStrings(
@@ -238,7 +244,10 @@ private val EnStrings = SdmStrings(
     fullScreenBtn = "Full Screen",
     exitFullBtn = "Normal Size",
     closeMenuBtn = "Close Menu",
-    savedToast = "Saved"
+    savedToast = "Saved",
+    updateAvailable = "Update available",
+    updateBtn = "Update",
+    checkUpdateBtn = "Check for Updates"
 )
 
 fun stringsFor(lang: AppLanguage): SdmStrings = when (lang) {

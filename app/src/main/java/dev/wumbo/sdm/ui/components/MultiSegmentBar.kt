@@ -78,8 +78,8 @@ fun rememberLiveTelemetry(task: DownloadTask): LiveDownloadReadout {
                     val targetProg = if (tel.totalBytes > 0L) {
                         (tel.downloadedBytes.toFloat() / tel.totalBytes.toFloat()).coerceIn(0f, 1f)
                     } else 0f
-                    // Smooth 60-120fps visual interpolation
-                    smoothProg = smoothProg + (targetProg - smoothProg) * 0.35f
+                    // Snappy 60-120fps visual interpolation so high-speed 10+ MB/s progress never lags behind
+                    smoothProg = smoothProg + (targetProg - smoothProg) * 0.6f
                     segs = tel.segments
 
                     // Update numeric readouts every ~65ms (~15Hz) so digits are crisp & readable yet instant

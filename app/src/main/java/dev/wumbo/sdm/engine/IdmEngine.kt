@@ -148,7 +148,8 @@ object IdmEngine {
         @Volatile var lastProgressMs: Long = System.currentTimeMillis(),
         val startedMs: Long = System.currentTimeMillis(),
         val segSampler: SpeedSampler = SpeedSampler(1500L),
-        @Volatile var rescueRequested: Boolean = false
+        @Volatile var rescueRequested: Boolean = false,
+        @Volatile var received: Long = current
     ) {
         val remaining: Long get() = (end - current + 1L).coerceAtLeast(0L)
         val isDone: Boolean get() = current > end
@@ -368,7 +369,7 @@ object IdmEngine {
             var lastUiPush = 0L
             while (!monitorDone.get() && !run.cancelFlag.get()) {
                 val now = System.currentTimeMillis()
-                val dl = segments.sumOf { (it.current - it.start).coerceAtLeast(0L) }
+                val dl = segments.sumOf { (it.received.coerceAtLeast(it.current) - it.start).coerceAtLeast(0L) }
                 totalDownloaded.set(dl)
                 val speed = sampler.speedBytesPerSec(now)
                 val remaining = (total - dl).coerceAtLeast(0L)
@@ -376,7 +377,8 @@ object IdmEngine {
                 val conns = activeConns.get()
 
                 val snap = segments.map {
-                    SegmentSnapshot(it.id, it.start, it.current, it.end, it.state)
+                    val liveCur = it.received.coerceAtLeast(it.current).coerceAtMost(it.end + 1L)
+                    SegmentSnapshot(it.id, it.start, liveCur, it.end, it.state)
                 }
                 DownloadStore.updateTelemetry(
                     id = initialTask.id,
@@ -419,7 +421,7 @@ object IdmEngine {
                     }
                 }
 
-                Thread.sleep(60L)
+                Thread.sleep(30L)
             }
         }
 
@@ -559,9 +561,10 @@ object IdmEngine {
         var currentUrl = url
         var retries = 0
         val maxRetries = 8
-        val buf = ByteArray(128 * 1024)
-        val writeBuf = ByteArray(512 * 1024)
+        val buf = ByteArray(64 * 1024)
+        val writeBuf = ByteArray(128 * 1024)
         while (!seg.isDone && !run.cancelFlag.get()) {
+            seg.received = seg.current
             seg.state = if (retries > 0) SegmentState.RESCUING else SegmentState.ACTIVE
             val rangeEnd = seg.end
             val req = buildRequest(currentUrl, task)
@@ -617,6 +620,8 @@ object IdmEngine {
                                 }
                                 System.arraycopy(buf, 0, writeBuf, writePos, n)
                                 writePos += n
+                                // Update live received counter immediately so UI & progress bar track 10+ MB/s with zero buffer lag
+                                seg.received = (filePos + writePos.toLong()).coerceAtMost(seg.end + 1L)
                                 if (writePos >= writeBuf.size) {
                                     flushWriteBuf()
                                 }
@@ -876,7 +881,12 @@ object IdmEngine {
                 dest = File(dlDir, candidate)
                 idx++
             }
-            src.copyTo(dest, overwrite = true)
+            // Fast 512 KB buffered copy instead of Kotlin's default 8 KB buffer
+            FileInputStream(src).use { input ->
+                dest.outputStream().use { output ->
+                    input.copyTo(output, 512 * 1024)
+                }
+            }
             return FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", dest).toString()
         }
     }

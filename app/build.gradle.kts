@@ -21,8 +21,8 @@ android {
         applicationId = "dev.wumbo.sdm"
         minSdk = 28
         targetSdk = 35
-        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 3
-        versionName = "1.0.${System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 3}"
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 103
+        versionName = "1.0.3"
     }
 
     signingConfigs {

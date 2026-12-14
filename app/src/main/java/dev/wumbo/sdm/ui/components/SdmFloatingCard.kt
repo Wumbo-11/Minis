@@ -87,6 +87,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.wumbo.sdm.BuildConfig
 import dev.wumbo.sdm.capture.LinkCatcher
 import dev.wumbo.sdm.capture.SdmAccessibilityService
 import dev.wumbo.sdm.data.AppLanguage
@@ -101,6 +102,7 @@ import dev.wumbo.sdm.data.RadarStore
 import dev.wumbo.sdm.data.SdmPrefs
 import dev.wumbo.sdm.data.SdmStrings
 import dev.wumbo.sdm.data.ThemeMode
+import dev.wumbo.sdm.data.UpdateChecker
 import dev.wumbo.sdm.data.rememberSdmStrings
 import dev.wumbo.sdm.overlay.openDownloadedFile
 import dev.wumbo.sdm.service.DownloadService
@@ -133,7 +135,13 @@ fun SdmFloatingCard(
     val s = rememberSdmStrings()
     val tasks by DownloadStore.tasks.collectAsState()
     val radarItems by RadarStore.items.collectAsState()
+    val availableUpdate by UpdateChecker.availableUpdate.collectAsState()
+    val updateDismissed by UpdateChecker.dismissedInSession.collectAsState()
     val desiredTab by DownloadStore.selectedTabIndex.collectAsState()
+
+    LaunchedEffect(Unit) {
+        UpdateChecker.checkInBackground(ctx)
+    }
     val pagerState = rememberPagerState(initialPage = desiredTab.coerceIn(0, 3), pageCount = { 4 })
     var showAddBar by remember { mutableStateOf(false) }
     var showBrowserTools by remember { mutableStateOf(false) }
@@ -400,6 +408,78 @@ fun SdmFloatingCard(
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
+                        }
+                    }
+                }
+            }
+
+            // Inline In-App Update Notification Banner (when a newer GitHub Release exists)
+            val upd = availableUpdate
+            AnimatedVisibility(visible = upd != null && !updateDismissed) {
+                if (upd != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "${s.updateAvailable}: ${upd.versionTag}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable {
+                                    UpdateChecker.dismissBanner()
+                                    if (upd.apkUrl.isNotBlank()) {
+                                        DownloadService.enqueue(ctx, upd.apkUrl, showFloating = Settings.canDrawOverlays(ctx))
+                                        scope.launch { pagerState.animateScrollToPage(1) }
+                                    } else {
+                                        ctx.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(upd.releasePageUrl))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    text = s.updateBtn,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { UpdateChecker.dismissBanner() },
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Dismiss",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1115,6 +1195,38 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                     ) {
                         Text("OK", style = MaterialTheme.typography.labelSmall)
                     }
+                }
+            }
+        }
+
+        // App Version & Manual Update Check
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Minis", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        "v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        UpdateChecker.checkInBackground(ctx, force = true)
+                        Toast.makeText(ctx, "Checking GitHub Releases...", Toast.LENGTH_SHORT).show()
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(s.checkUpdateBtn, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
