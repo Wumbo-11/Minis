@@ -47,12 +47,14 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Cookie
+import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Minimize
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -221,7 +223,7 @@ fun SdmFloatingCard(
     val skin = settings.windowSkin
     val hasCustomBg = settings.backgroundStyle != BackgroundStyle.NONE && skin != WindowSkin.RETRO_CRT && skin != WindowSkin.WIN_XP
     val cardCorner = when {
-        activeFullScreen -> 8.dp
+        activeFullScreen -> 0.dp
         skin == WindowSkin.RETRO_CRT -> 0.dp
         skin == WindowSkin.WIN_XP -> 8.dp
         skin == WindowSkin.WIN11 -> 12.dp
@@ -229,7 +231,7 @@ fun SdmFloatingCard(
         skin == WindowSkin.MACOS -> 18.dp
         else -> 24.dp
     }
-    val cardHPad = if (activeFullScreen) 2.dp else 6.dp
+    val cardHPad = if (activeFullScreen) 0.dp else 6.dp
     val cardBorder = when (skin) {
         WindowSkin.RETRO_CRT -> BorderStroke(1.5.dp, Color(0xFF00FF66))
         WindowSkin.WIN_XP -> BorderStroke(2.dp, Color(0xFF0054E3))
@@ -515,119 +517,160 @@ fun SdmFloatingCard(
                     }
                 }
 
-                IconButton(
-                    onClick = { showAddBar = !showAddBar },
-                    modifier = Modifier.size(26.dp)
-                ) {
-                    Icon(
-                        if (showAddBar) Icons.Rounded.Close else Icons.Rounded.Add,
-                        contentDescription = "Add URL",
-                        tint = when (skin) {
-                            WindowSkin.RETRO_CRT -> Color(0xFF00FF66)
-                            WindowSkin.WIN_XP -> Color.White
-                            else -> MaterialTheme.colorScheme.primary
-                        },
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-
-                if (showOverlayControls && skin != WindowSkin.MACOS) {
-                    // Windows 11 Snap Layout Button (cycles Compact -> Half -> Full Screen)
-                    if (skin == WindowSkin.WIN11) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable {
-                                    win11SnapIdx = (win11SnapIdx + 1) % 3
-                                    when (win11SnapIdx) {
-                                        0 -> {
-                                            BrowserSessionStore.isBrowserFullScreen = false
-                                            BrowserSessionStore.browserHeightDp = 280f
-                                            BrowserSessionStore.otherTabsDeltaDp = -40f
-                                        }
-                                        1 -> {
-                                            BrowserSessionStore.isBrowserFullScreen = false
-                                            BrowserSessionStore.browserHeightDp = 440f
-                                            BrowserSessionStore.otherTabsDeltaDp = 120f
-                                        }
-                                        2 -> {
-                                            if (pagerState.currentPage == 0) {
-                                                BrowserSessionStore.isBrowserFullScreen = true
-                                            } else {
-                                                BrowserSessionStore.otherTabsDeltaDp = 240f
-                                            }
-                                        }
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("□", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
-
-                    // Minimize button (long-press on Win 7 Aero activates Aero Peek transparency!)
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .combinedClickable(
-                                onClick = {
-                                    if (aeroPeek) aeroPeek = false else onMinimize()
-                                },
-                                onLongClick = {
-                                    if (skin == WindowSkin.WIN7_AERO) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        aeroPeek = !aeroPeek
-                                        Toast.makeText(
-                                            ctx,
-                                            if (aeroPeek) "Aero Peek ON (tap ─ to restore)" else "Aero Peek OFF",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
+                // Hide + button in Win 11 header so the top-right stays clean with authentic Win 11 controls (─ □ ×)
+                if (skin != WindowSkin.WIN11) {
+                    IconButton(
+                        onClick = { showAddBar = !showAddBar },
+                        modifier = Modifier.size(26.dp)
                     ) {
                         Icon(
-                            Icons.Rounded.Minimize,
-                            contentDescription = "Minimize",
+                            if (showAddBar) Icons.Rounded.Close else Icons.Rounded.Add,
+                            contentDescription = "Add URL",
                             tint = when (skin) {
                                 WindowSkin.RETRO_CRT -> Color(0xFF00FF66)
                                 WindowSkin.WIN_XP -> Color.White
-                                else -> MaterialTheme.colorScheme.onSurface
+                                else -> MaterialTheme.colorScheme.primary
                             },
                             modifier = Modifier.size(17.dp)
                         )
                     }
-                    if (skin == WindowSkin.WIN_XP || skin == WindowSkin.WIN7_AERO) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = if (skin == WindowSkin.WIN_XP) Color(0xFFD93B2B) else Color(0xFFDC2626).copy(alpha = 0.85f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clickable { onClose() }
+                }
+
+                if (showOverlayControls && skin != WindowSkin.MACOS) {
+                    if (skin == WindowSkin.WIN11) {
+                        // Authentic Windows 11 right-side chrome order: Minimize (─), Snap/Maximize (□), Close (×)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onMinimize() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Remove,
+                                    contentDescription = "Minimize",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        win11SnapIdx = (win11SnapIdx + 1) % 3
+                                        when (win11SnapIdx) {
+                                            0 -> {
+                                                BrowserSessionStore.isBrowserFullScreen = false
+                                                BrowserSessionStore.browserHeightDp = 280f
+                                                BrowserSessionStore.otherTabsDeltaDp = -40f
+                                            }
+                                            1 -> {
+                                                BrowserSessionStore.isBrowserFullScreen = false
+                                                BrowserSessionStore.browserHeightDp = 440f
+                                                BrowserSessionStore.otherTabsDeltaDp = 120f
+                                            }
+                                            2 -> {
+                                                if (pagerState.currentPage == 0) {
+                                                    BrowserSessionStore.isBrowserFullScreen = true
+                                                } else {
+                                                    BrowserSessionStore.otherTabsDeltaDp = 240f
+                                                }
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.CropSquare,
+                                    contentDescription = "Snap Layout",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onClose() },
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Icon(
                                     Icons.Rounded.Close,
                                     contentDescription = "Close",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
                     } else {
-                        IconButton(
-                            onClick = onClose,
-                            modifier = Modifier.size(26.dp)
+                        // Minimize button (long-press on Win 7 Aero activates Aero Peek transparency!)
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .combinedClickable(
+                                    onClick = {
+                                        if (aeroPeek) aeroPeek = false else onMinimize()
+                                    },
+                                    onLongClick = {
+                                        if (skin == WindowSkin.WIN7_AERO) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            aeroPeek = !aeroPeek
+                                            Toast.makeText(
+                                                ctx,
+                                                if (aeroPeek) "Aero Peek ON (tap ─ to restore)" else "Aero Peek OFF",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = "Close",
-                                tint = if (skin == WindowSkin.RETRO_CRT) Color(0xFF00FF66) else MaterialTheme.colorScheme.onSurface,
+                                Icons.Rounded.Minimize,
+                                contentDescription = "Minimize",
+                                tint = when (skin) {
+                                    WindowSkin.RETRO_CRT -> Color(0xFF00FF66)
+                                    WindowSkin.WIN_XP -> Color.White
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                },
                                 modifier = Modifier.size(17.dp)
                             )
+                        }
+                        if (skin == WindowSkin.WIN_XP || skin == WindowSkin.WIN7_AERO) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = if (skin == WindowSkin.WIN_XP) Color(0xFFD93B2B) else Color(0xFFDC2626).copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clickable { onClose() }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Close",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            IconButton(
+                                onClick = onClose,
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Close",
+                                    tint = if (skin == WindowSkin.RETRO_CRT) Color(0xFF00FF66) else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
                 }

@@ -185,6 +185,9 @@ class FloatingOverlayManager(private val ctx: Context) {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = 0
             y = savedCardY
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
         mainParams = mParams
 
@@ -203,10 +206,20 @@ class FloatingOverlayManager(private val ctx: Context) {
                             } else {
                                 WindowManager.LayoutParams.WRAP_CONTENT
                             }
-                            val targetFlags = if (focusable && !minimized) {
-                                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                            } else {
-                                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                            val targetFlags = when {
+                                focusable && !minimized && isFullScreenMode ->
+                                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                                focusable && !minimized ->
+                                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                !minimized && isFullScreenMode ->
+                                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                                else ->
+                                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                             }
                             val targetX = if (minimized) savedBubbleX else 0
                             val targetY = when {
@@ -229,9 +242,18 @@ class FloatingOverlayManager(private val ctx: Context) {
                             if (p.width == WindowManager.LayoutParams.WRAP_CONTENT) return@FloatingOverlayRoot
                             val targetH = if (full) WindowManager.LayoutParams.MATCH_PARENT else WindowManager.LayoutParams.WRAP_CONTENT
                             val targetY = if (full) 0 else savedCardY
-                            if (p.height != targetH || p.y != targetY) {
+                            val targetFlags = if (full) {
+                                (p.flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+                            } else {
+                                p.flags and WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN.inv()
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                            }
+                            if (p.height != targetH || p.y != targetY || p.flags != targetFlags) {
                                 p.height = targetH
                                 p.y = targetY
+                                p.flags = targetFlags
                                 runCatching { activeWm.updateViewLayout(this, p) }
                             }
                         },
