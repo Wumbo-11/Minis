@@ -38,10 +38,19 @@ enum class BackgroundStyle(val label: String) {
 }
 
 enum class DnsMode(val label: String) {
-    SYSTEM("Sistem"),
+    SYSTEM("System"),
     CLOUDFLARE("Cloudflare"),
     GOOGLE("Google"),
     ADGUARD("AdGuard")
+}
+
+enum class WindowSkin(val label: String) {
+    MODERN("Modern"),
+    MACOS("macOS"),
+    WIN11("Win 11"),
+    WIN7_AERO("Win 7 Aero"),
+    WIN_XP("Win XP"),
+    RETRO_CRT("Retro CRT")
 }
 
 data class SdmSettings(
@@ -50,12 +59,14 @@ data class SdmSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val paletteStyle: PaletteStyle = PaletteStyle.EXPRESSIVE_DYNAMIC,
     val backgroundStyle: BackgroundStyle = BackgroundStyle.STARRY_DUNES,
+    val windowSkin: WindowSkin = WindowSkin.MODERN,
     val floatingScale: Float = 1.0f,
     val overlayOpacity: Float = 0.92f,
     val autoCatchClipboard: Boolean = true,
     val autoRescue: Boolean = true,
     val wifiOnly: Boolean = false,
-    val maxConcurrent: Int = 2,
+    // 0 = Unlimited (all downloads run in parallel), 1..4 = optional queue cap
+    val maxConcurrent: Int = 0,
     val cobaltEndpoint: String = "https://api.cobalt.tools/",
     val browserHomepage: String = "https://www.google.com",
     val dnsMode: DnsMode = DnsMode.SYSTEM,
@@ -89,12 +100,15 @@ object SdmPrefs {
             backgroundStyle = runCatching {
                 BackgroundStyle.valueOf(prefs.getString("background_style", BackgroundStyle.STARRY_DUNES.name)!!)
             }.getOrDefault(BackgroundStyle.STARRY_DUNES),
+            windowSkin = runCatching {
+                WindowSkin.valueOf(prefs.getString("window_skin", WindowSkin.MODERN.name)!!)
+            }.getOrDefault(WindowSkin.MODERN),
             floatingScale = prefs.getFloat("floating_scale", 1.0f).coerceIn(0.75f, 1.35f),
             overlayOpacity = prefs.getFloat("overlay_opacity", 0.92f).coerceIn(0.35f, 1.0f),
             autoCatchClipboard = prefs.getBoolean("auto_catch_clipboard", true),
             autoRescue = prefs.getBoolean("auto_rescue", true),
             wifiOnly = prefs.getBoolean("wifi_only", false),
-            maxConcurrent = prefs.getInt("max_concurrent", 2).coerceIn(1, 4),
+            maxConcurrent = prefs.getInt("max_concurrent", 0).coerceIn(0, 4),
             cobaltEndpoint = prefs.getString("cobalt_endpoint", "https://api.cobalt.tools/") ?: "https://api.cobalt.tools/",
             browserHomepage = prefs.getString("browser_homepage", "https://www.google.com") ?: "https://www.google.com",
             dnsMode = runCatching {
@@ -113,6 +127,7 @@ object SdmPrefs {
             .putString("theme_mode", next.themeMode.name)
             .putString("palette_style", next.paletteStyle.name)
             .putString("background_style", next.backgroundStyle.name)
+            .putString("window_skin", next.windowSkin.name)
             .putFloat("floating_scale", next.floatingScale)
             .putFloat("overlay_opacity", next.overlayOpacity)
             .putBoolean("auto_catch_clipboard", next.autoCatchClipboard)

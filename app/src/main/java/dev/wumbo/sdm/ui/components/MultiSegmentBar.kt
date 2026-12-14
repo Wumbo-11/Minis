@@ -31,6 +31,7 @@ import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.DownloadTask
 import dev.wumbo.sdm.data.SegmentSnapshot
 import dev.wumbo.sdm.data.SegmentState
+import dev.wumbo.sdm.data.WindowSkin
 
 data class LiveDownloadReadout(
     val downloadedBytes: Long,
@@ -118,14 +119,33 @@ fun MultiSegmentBar(
     overallProgress: Float,
     isRunning: Boolean,
     modifier: Modifier = Modifier,
-    height: Dp = 14.dp
+    height: Dp = 14.dp,
+    skin: WindowSkin = WindowSkin.MODERN
 ) {
-    val trackColor = MaterialTheme.colorScheme.surfaceVariant
-    val activeBlue = Color(0xFF2563EB)
-    val doneGreen = Color(0xFF22C55E)
+    val trackColor = when (skin) {
+        WindowSkin.RETRO_CRT -> Color(0xFF071A0D)
+        WindowSkin.WIN_XP -> Color(0xFFEAEAEA)
+        WindowSkin.WIN7_AERO -> Color(0xFF1A2A3A)
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val activeBlue = when (skin) {
+        WindowSkin.MACOS -> Color(0xFF0A84FF)
+        WindowSkin.WIN11 -> Color(0xFF60CDFF)
+        WindowSkin.WIN7_AERO -> Color(0xFF22C55E)
+        WindowSkin.WIN_XP -> Color(0xFF28C740)
+        WindowSkin.RETRO_CRT -> Color(0xFF00FF66)
+        WindowSkin.MODERN -> Color(0xFF2563EB)
+    }
+    val doneGreen = when (skin) {
+        WindowSkin.RETRO_CRT -> Color(0xFF00E65B)
+        else -> Color(0xFF22C55E)
+    }
     val rescueYellow = Color(0xFFF59E0B)
-    val boosterGlow = Color(0xFF38BDF8)
-    val splitPink = Color(0xFFEC4899)
+    val boosterGlow = when (skin) {
+        WindowSkin.WIN7_AERO, WindowSkin.WIN_XP -> Color(0xFFBBF7D0)
+        WindowSkin.RETRO_CRT -> Color(0xFFCCFFE0)
+        else -> Color(0xFF38BDF8)
+    }
 
     Canvas(
         modifier = modifier
@@ -134,7 +154,13 @@ fun MultiSegmentBar(
     ) {
         val w = size.width
         val h = size.height
-        val radius = CornerRadius(h / 2f, h / 2f)
+        val cornerPx = when (skin) {
+            WindowSkin.RETRO_CRT -> 0f
+            WindowSkin.WIN_XP, WindowSkin.WIN11 -> 3.dp.toPx()
+            WindowSkin.WIN7_AERO -> 4.dp.toPx()
+            WindowSkin.MACOS, WindowSkin.MODERN -> h / 2f
+        }
+        val radius = CornerRadius(cornerPx, cornerPx)
         val clip = Path().apply {
             addOutline(Outline.Rounded(RoundRect(0f, 0f, w, h, radius)))
         }
@@ -186,12 +212,35 @@ fun MultiSegmentBar(
                     // Clean subtle segment boundary divider matching configured thread count
                     if (seg.start > 0L) {
                         drawLine(
-                            color = Color.Black.copy(alpha = 0.55f),
+                            color = if (skin == WindowSkin.RETRO_CRT) Color(0xFF030A05) else Color.Black.copy(alpha = 0.55f),
                             start = Offset(segStartX, 0f),
                             end = Offset(segStartX, h),
                             strokeWidth = if (segments.size > 16) 1.2f else 2.0f
                         )
                     }
+                }
+            }
+
+            // Windows 7 Aero glossy top-half glass highlight
+            if (skin == WindowSkin.WIN7_AERO) {
+                drawRect(
+                    color = Color.White.copy(alpha = 0.28f),
+                    topLeft = Offset.Zero,
+                    size = Size(w, h * 0.46f)
+                )
+            }
+            // Windows XP / Retro CRT classic block ticks
+            if (skin == WindowSkin.WIN_XP || skin == WindowSkin.RETRO_CRT) {
+                val blockStep = 10.dp.toPx()
+                var bx = blockStep
+                while (bx < w) {
+                    drawLine(
+                        color = if (skin == WindowSkin.WIN_XP) Color.White.copy(alpha = 0.45f) else Color(0xFF030A05).copy(alpha = 0.7f),
+                        start = Offset(bx, 0f),
+                        end = Offset(bx, h),
+                        strokeWidth = 2.dp.toPx()
+                    )
+                    bx += blockStep
                 }
             }
         }

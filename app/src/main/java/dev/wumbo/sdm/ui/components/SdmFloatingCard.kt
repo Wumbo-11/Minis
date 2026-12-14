@@ -10,6 +10,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -77,6 +79,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -84,9 +88,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.wumbo.sdm.BuildConfig
 import dev.wumbo.sdm.capture.LinkCatcher
 import dev.wumbo.sdm.capture.SdmAccessibilityService
@@ -103,6 +109,7 @@ import dev.wumbo.sdm.data.SdmPrefs
 import dev.wumbo.sdm.data.SdmStrings
 import dev.wumbo.sdm.data.ThemeMode
 import dev.wumbo.sdm.data.UpdateChecker
+import dev.wumbo.sdm.data.WindowSkin
 import dev.wumbo.sdm.data.rememberSdmStrings
 import dev.wumbo.sdm.overlay.openDownloadedFile
 import dev.wumbo.sdm.service.DownloadService
@@ -206,9 +213,35 @@ fun SdmFloatingCard(
     )
     val effectivePagerHeight = if (isResizing) targetPagerHeight else animatedPagerHeight
 
-    val hasCustomBg = settings.backgroundStyle != BackgroundStyle.NONE
-    val cardCorner = if (activeFullScreen) 10.dp else 24.dp
+    val skin = settings.windowSkin
+    val hasCustomBg = settings.backgroundStyle != BackgroundStyle.NONE && skin != WindowSkin.RETRO_CRT && skin != WindowSkin.WIN_XP
+    val cardCorner = when {
+        activeFullScreen -> 8.dp
+        skin == WindowSkin.RETRO_CRT -> 0.dp
+        skin == WindowSkin.WIN_XP -> 8.dp
+        skin == WindowSkin.WIN11 -> 12.dp
+        skin == WindowSkin.WIN7_AERO -> 14.dp
+        skin == WindowSkin.MACOS -> 18.dp
+        else -> 24.dp
+    }
     val cardHPad = if (activeFullScreen) 2.dp else 6.dp
+    val cardBorder = when (skin) {
+        WindowSkin.RETRO_CRT -> BorderStroke(1.5.dp, Color(0xFF00FF66))
+        WindowSkin.WIN_XP -> BorderStroke(2.dp, Color(0xFF0054E3))
+        WindowSkin.WIN7_AERO -> BorderStroke(1.5.dp, Color(0xFF7DD3FC).copy(alpha = 0.72f))
+        WindowSkin.MACOS -> BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+        WindowSkin.WIN11 -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f))
+        WindowSkin.MODERN -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    }
+    val cardSurfaceColor = when (skin) {
+        WindowSkin.RETRO_CRT -> Color(0xFF030A05).copy(alpha = opacity.coerceAtLeast(0.88f))
+        WindowSkin.WIN7_AERO -> Color(0xFF0C1E33).copy(alpha = (opacity * 0.80f).coerceIn(0.45f, 0.92f))
+        else -> if (hasCustomBg) {
+            MaterialTheme.colorScheme.surface.copy(alpha = (opacity * 0.72f).coerceIn(0.25f, 0.95f))
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = opacity)
+        }
+    }
 
     Surface(
         modifier = modifier
@@ -216,13 +249,9 @@ fun SdmFloatingCard(
             .padding(horizontal = cardHPad)
             .clip(RoundedCornerShape(cardCorner)),
         shape = RoundedCornerShape(cardCorner),
-        color = if (hasCustomBg) {
-            MaterialTheme.colorScheme.surface.copy(alpha = (opacity * 0.72f).coerceIn(0.25f, 0.95f))
-        } else {
-            MaterialTheme.colorScheme.surface.copy(alpha = opacity)
-        },
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        color = cardSurfaceColor,
+        contentColor = if (skin == WindowSkin.RETRO_CRT) Color(0xFF00FF66) else MaterialTheme.colorScheme.onSurface,
+        border = cardBorder,
         tonalElevation = 10.dp,
         shadowElevation = 18.dp
     ) {
@@ -233,6 +262,37 @@ fun SdmFloatingCard(
                     modifier = Modifier.matchParentSize()
                 )
             }
+            // OS Skin Atmospheric Overlays (Windows 7 Aero Diagonal Gloss / Retro CRT Scanlines)
+            if (skin == WindowSkin.WIN7_AERO) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFFBAE6FD).copy(alpha = 0.14f),
+                                    Color.Transparent,
+                                    Color(0xFF38BDF8).copy(alpha = 0.10f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
+            } else if (skin == WindowSkin.RETRO_CRT) {
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    val step = 3.dp.toPx()
+                    var y = 0f
+                    while (y < size.height) {
+                        drawLine(
+                            color = Color(0xFF00FF66).copy(alpha = 0.055f),
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 1f
+                        )
+                        y += step
+                    }
+                }
+            }
             Column(
                 modifier = Modifier
                     .then(if (activeFullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
@@ -240,17 +300,78 @@ fun SdmFloatingCard(
                         if (hasCustomBg) Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = (opacity * 0.72f).coerceIn(0.25f, 0.95f)))
                         else Modifier
                     )
-                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .padding(horizontal = 10.dp, vertical = 9.dp)
             ) {
-            // Compact Header: ⚡ SDM (dedicated click/long-press without parent drag conflict) + Draggable Tab Bar + Quick Actions
+            // Classic Windows XP / Retro CRT / macOS top chrome bar accent
+            val headerRowModifier = when (skin) {
+                WindowSkin.WIN_XP -> Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xFF0A246A), Color(0xFF245EDC), Color(0xFF1D4ED8))
+                        )
+                    )
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                WindowSkin.RETRO_CRT -> Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF06210E))
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                else -> Modifier.fillMaxWidth()
+            }
+
+            // Compact Header: OS controls + ⚡ Minis + Draggable Tab Bar + Quick Actions
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = headerRowModifier,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // macOS Traffic-Light Window Controls on the Left
+                if (skin == WindowSkin.MACOS && showOverlayControls) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(end = 6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF5F56))
+                                .clickable { onClose() }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFFBD2E))
+                                .clickable { onMinimize() }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF27C93F))
+                                .clickable {
+                                    if (pagerState.currentPage == 0) {
+                                        BrowserSessionStore.isBrowserFullScreen = !BrowserSessionStore.isBrowserFullScreen
+                                    } else {
+                                        browserMounted = true
+                                        scope.launch { pagerState.animateScrollToPage(0) }
+                                    }
+                                }
+                        )
+                    }
+                }
+
                 val sdmSelected = pagerState.currentPage == 0
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (sdmSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(if (skin == WindowSkin.RETRO_CRT) 0.dp else 10.dp),
+                    color = when {
+                        skin == WindowSkin.RETRO_CRT -> if (sdmSelected) Color(0xFF00FF66) else Color(0xFF0A2E14)
+                        skin == WindowSkin.WIN_XP -> if (sdmSelected) Color(0xFF28C740) else Color(0xFF1E3A8A)
+                        sdmSelected -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.primaryContainer
+                    },
                     modifier = Modifier.combinedClickable(
                         onClick = {
                             if (pagerState.currentPage == 0) {
@@ -273,26 +394,39 @@ fun SdmFloatingCard(
                     )
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Icon(
                             Icons.Rounded.Bolt,
                             contentDescription = "Browser",
-                            tint = if (sdmSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
+                            tint = when {
+                                skin == WindowSkin.RETRO_CRT -> if (sdmSelected) Color.Black else Color(0xFF00FF66)
+                                skin == WindowSkin.WIN_XP -> Color.White
+                                sdmSelected -> MaterialTheme.colorScheme.onPrimary
+                                else -> MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = if (radarItems.isNotEmpty()) "Minis ${radarItems.size}" else "Minis",
-                            style = MaterialTheme.typography.labelMedium,
+                            fontSize = 11.sp,
+                            fontFamily = if (skin == WindowSkin.RETRO_CRT) FontFamily.Monospace else FontFamily.Default,
                             fontWeight = FontWeight.ExtraBold,
-                            color = if (sdmSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
+                            color = when {
+                                skin == WindowSkin.RETRO_CRT -> if (sdmSelected) Color.Black else Color(0xFF00FF66)
+                                skin == WindowSkin.WIN_XP -> Color.White
+                                sdmSelected -> MaterialTheme.colorScheme.onPrimary
+                                else -> MaterialTheme.colorScheme.onPrimaryContainer
+                            },
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
 
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
 
                 val tabNames = listOf(s.tabDownloads, s.tabCompleted, s.tabSettings)
                 Row(
@@ -310,26 +444,44 @@ fun SdmFloatingCard(
                                 }
                             )
                         },
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     tabNames.forEachIndexed { idx, label ->
                         val pageIdx = idx + 1
                         val selected = pagerState.currentPage == pageIdx
                         Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(
+                                when (skin) {
+                                    WindowSkin.RETRO_CRT -> 0.dp
+                                    WindowSkin.WIN11, WindowSkin.WIN7_AERO, WindowSkin.WIN_XP -> 6.dp
+                                    else -> 50.dp
+                                }
+                            ),
+                            color = when {
+                                skin == WindowSkin.RETRO_CRT -> if (selected) Color(0xFF00FF66) else Color.Transparent
+                                skin == WindowSkin.WIN_XP -> if (selected) Color.White else Color.White.copy(alpha = 0.16f)
+                                selected -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            },
                             modifier = Modifier.clickable {
                                 scope.launch { pagerState.animateScrollToPage(pageIdx) }
                             }
                         ) {
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 11.sp,
+                                fontFamily = if (skin == WindowSkin.RETRO_CRT) FontFamily.Monospace else FontFamily.Default,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                maxLines = 1
+                                color = when {
+                                    skin == WindowSkin.RETRO_CRT -> if (selected) Color.Black else Color(0xFF00FF66)
+                                    skin == WindowSkin.WIN_XP -> if (selected) Color(0xFF0A246A) else Color.White
+                                    selected -> MaterialTheme.colorScheme.onPrimary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -337,38 +489,66 @@ fun SdmFloatingCard(
 
                 IconButton(
                     onClick = { showAddBar = !showAddBar },
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(26.dp)
                 ) {
                     Icon(
                         if (showAddBar) Icons.Rounded.Close else Icons.Rounded.Add,
                         contentDescription = "Add URL",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+                        tint = when (skin) {
+                            WindowSkin.RETRO_CRT -> Color(0xFF00FF66)
+                            WindowSkin.WIN_XP -> Color.White
+                            else -> MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier.size(17.dp)
                     )
                 }
 
-                if (showOverlayControls) {
+                if (showOverlayControls && skin != WindowSkin.MACOS) {
                     IconButton(
                         onClick = onMinimize,
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(26.dp)
                     ) {
                         Icon(
                             Icons.Rounded.Minimize,
                             contentDescription = "Minimize",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(18.dp)
+                            tint = when (skin) {
+                                WindowSkin.RETRO_CRT -> Color(0xFF00FF66)
+                                WindowSkin.WIN_XP -> Color.White
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.size(17.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Close,
-                            contentDescription = "Close",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    if (skin == WindowSkin.WIN_XP || skin == WindowSkin.WIN7_AERO) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = if (skin == WindowSkin.WIN_XP) Color(0xFFD93B2B) else Color(0xFFDC2626).copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clickable { onClose() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Close",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = if (skin == WindowSkin.RETRO_CRT) Color(0xFF00FF66) else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -485,13 +665,18 @@ fun SdmFloatingCard(
                 }
             }
 
-            // Inline Add URL Bar
+            // Inline Add URL Bar (with optional custom file name)
             AnimatedVisibility(visible = showAddBar) {
                 InlineAddUrlBar(
                     s = s,
-                    onAdd = { url ->
+                    onAdd = { url, customName ->
                         showAddBar = false
-                        DownloadService.enqueue(ctx, url, showFloating = Settings.canDrawOverlays(ctx))
+                        DownloadService.enqueue(
+                            ctx,
+                            url,
+                            showFloating = Settings.canDrawOverlays(ctx),
+                            fileName = customName
+                        )
                         scope.launch { pagerState.animateScrollToPage(1) }
                     }
                 )
@@ -522,7 +707,7 @@ fun SdmFloatingCard(
                     } else {
                         Box(modifier = Modifier.fillMaxSize())
                     }
-                    1 -> ActiveDownloadsList(activeTasks = activeTasks, ctx = ctx, s = s, onShowAdd = { showAddBar = true })
+                    1 -> ActiveDownloadsList(activeTasks = activeTasks, ctx = ctx, s = s, skin = skin, onShowAdd = { showAddBar = true })
                     2 -> CompletedFilesList(completedTasks = completedTasks, ctx = ctx, s = s)
                     3 -> CompactSettingsList(ctx = ctx, s = s, onRequestFocusable = onRequestFocusable)
                 }
@@ -589,11 +774,12 @@ fun SdmFloatingCard(
 }
 
 @Composable
-private fun InlineAddUrlBar(s: SdmStrings, onAdd: (String) -> Unit) {
+private fun InlineAddUrlBar(s: SdmStrings, onAdd: (String, String) -> Unit) {
     val ctx = LocalContext.current
     var url by remember { mutableStateOf("") }
+    var customName by remember { mutableStateOf("") }
 
-    Column(modifier = Modifier.padding(top = 8.dp)) {
+    Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -618,7 +804,7 @@ private fun InlineAddUrlBar(s: SdmStrings, onAdd: (String) -> Unit) {
             Button(
                 onClick = {
                     val valid = LinkCatcher.extractUrl(url)
-                    if (valid != null) onAdd(valid)
+                    if (valid != null) onAdd(valid, customName.trim())
                     else Toast.makeText(ctx, s.invalidUrl, Toast.LENGTH_SHORT).show()
                 },
                 shape = RoundedCornerShape(14.dp),
@@ -627,6 +813,14 @@ private fun InlineAddUrlBar(s: SdmStrings, onAdd: (String) -> Unit) {
                 Text(s.downloadBtn, style = MaterialTheme.typography.labelMedium)
             }
         }
+        OutlinedTextField(
+            value = customName,
+            onValueChange = { customName = it },
+            placeholder = { Text(s.customNameHint, style = MaterialTheme.typography.bodySmall) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        )
     }
 }
 
@@ -635,6 +829,7 @@ private fun ActiveDownloadsList(
     activeTasks: List<DownloadTask>,
     ctx: Context,
     s: SdmStrings,
+    skin: WindowSkin = WindowSkin.MODERN,
     onShowAdd: () -> Unit
 ) {
     if (activeTasks.isEmpty()) {
@@ -681,13 +876,13 @@ private fun ActiveDownloadsList(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(activeTasks, key = { it.id }) { task ->
-            DownloadItemCard(task = task, ctx = ctx, s = s)
+            DownloadItemCard(task = task, ctx = ctx, s = s, skin = skin)
         }
     }
 }
 
 @Composable
-private fun DownloadItemCard(task: DownloadTask, ctx: Context, s: SdmStrings) {
+private fun DownloadItemCard(task: DownloadTask, ctx: Context, s: SdmStrings, skin: WindowSkin = WindowSkin.MODERN) {
     val live = rememberLiveTelemetry(task)
 
     Surface(
@@ -745,7 +940,8 @@ private fun DownloadItemCard(task: DownloadTask, ctx: Context, s: SdmStrings) {
                 totalBytes = live.totalBytes,
                 overallProgress = live.smoothProgress,
                 isRunning = task.state == DownloadState.RUNNING,
-                height = 10.dp
+                height = 10.dp,
+                skin = skin
             )
 
             Spacer(Modifier.height(6.dp))
@@ -1061,29 +1257,51 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${s.maxConcurrentLabel}: ${settings.maxConcurrent}",
+                    "${s.maxConcurrentLabel}: ${if (settings.maxConcurrent == 0) "∞ (${s.unlimitedLabel})" else "${settings.maxConcurrent}"}",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (1..4).forEach { count ->
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0, 1, 2, 3, 4).forEach { count ->
                         FilterChip(
                             selected = settings.maxConcurrent == count,
                             onClick = { SdmPrefs.update { it.copy(maxConcurrent = count) } },
-                            label = { Text("$count", style = MaterialTheme.typography.labelSmall) }
+                            label = {
+                                Text(
+                                    if (count == 0) "∞" else "$count",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
                         )
                     }
                 }
             }
         }
 
-        // Theme & Appearance (manual bottom handle replaces static height scale slider)
+        // Theme, OS Window Skin & Appearance
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(s.windowSkinLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    WindowSkin.entries.forEach { skinOpt ->
+                        FilterChip(
+                            selected = settings.windowSkin == skinOpt,
+                            onClick = { SdmPrefs.update { it.copy(windowSkin = skinOpt) } },
+                            label = { Text(skinOpt.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(s.webDarkModeLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                     Switch(checked = settings.webDarkMode, onCheckedChange = { v -> SdmPrefs.update { it.copy(webDarkMode = v) } })

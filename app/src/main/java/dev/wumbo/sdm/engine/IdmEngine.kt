@@ -56,7 +56,7 @@ import kotlin.concurrent.thread
  * - Automatic handoff to native C++ aria2-next for Magnet & .torrent downloads
  */
 object IdmEngine {
-    private const val MIN_SPLIT_BYTES = 128L * 1024L
+    private const val MIN_SPLIT_BYTES = 64L * 1024L
     private const val MIN_INITIAL_SEG_BYTES = 128L * 1024L
     private const val DEFAULT_UA = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
@@ -139,6 +139,21 @@ object IdmEngine {
             .build()
     }
 
+    /**
+     * Creates an isolated per-task OkHttpClient with its own Dispatcher and ConnectionPool
+     * so running 2..10+ concurrent downloads NEVER starve each other's sockets or throttle finishing tasks.
+     */
+    internal fun newTaskClient(): OkHttpClient {
+        val perTaskDispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 64
+        }
+        return client.newBuilder()
+            .dispatcher(perTaskDispatcher)
+            .connectionPool(ConnectionPool(40, 2, TimeUnit.MINUTES))
+            .build()
+    }
+
     private class Segment(
         val id: Int,
         val start: Long,
@@ -178,6 +193,7 @@ object IdmEngine {
 
     fun pause(taskId: Long) {
         Aria2Engine.pause(taskId)
+        HlsEngine.pause(taskId)
         activeRuns.remove(taskId)?.let { run ->
             run.cancelFlag.set(true)
             runCatching { run.pool?.shutdownNow() }
@@ -191,6 +207,7 @@ object IdmEngine {
 
     fun cancelAndDiscard(ctx: Context, taskId: Long) {
         Aria2Engine.cancelAndDiscard(ctx, taskId)
+        HlsEngine.cancelAndDiscard(ctx, taskId)
         pause(taskId)
         thread { runCatching { workDir(ctx, taskId).deleteRecursively() } }
         DownloadStore.removeTask(taskId)
@@ -212,8 +229,11 @@ object IdmEngine {
         val task = DownloadStore.getTask(taskId) ?: return
         val lowerUrl = task.url.lowercase()
         val isTorrentOrMagnet = lowerUrl.startsWith("magnet:") || lowerUrl.contains(".torrent")
-        // Use native aria2-next for Magnet/Torrent; use Hyper-IDM Engine v2 for HTTP/HTTPS direct downloads
+        // Route Magnet/Torrent -> native aria2-next; .m3u8 -> HlsEngine; HTTP/HTTPS -> Hyper-IDM Engine v3
         if (isTorrentOrMagnet && Aria2Engine.isAvailable(ctx) && Aria2Engine.start(ctx, taskId, onComplete)) {
+            return
+        }
+        if (HlsEngine.isHlsUrl(task.url) && HlsEngine.start(ctx, taskId, onComplete)) {
             return
         }
         if (activeRuns.containsKey(taskId)) return
@@ -252,6 +272,7 @@ object IdmEngine {
         onComplete: (DownloadTask) -> Unit
     ) {
         val dir = workDir(ctx, initialTask.id).apply { mkdirs() }
+        val taskClient = newTaskClient()
         val settings = SdmPrefs.settings.value
         if (settings.wifiOnly && !isOnWifi(ctx)) {
             DownloadStore.updateTask(initialTask.id) {
@@ -328,7 +349,7 @@ object IdmEngine {
 
         val tmpFile = partFile(dir)
         if (!supportsRange) {
-            downloadSingleStream(ctx, initialTask, probe.finalUrl, resolvedName, resolvedMime, total, tmpFile, run, onComplete)
+            downloadSingleStream(ctx, taskClient, initialTask, probe.finalUrl, resolvedName, resolvedMime, total, tmpFile, run, onComplete)
             return
         }
 
@@ -404,16 +425,22 @@ object IdmEngine {
                     }
                 }
 
-                if (now - lastMetaSave >= 1500L) {
+                if (now - lastMetaSave >= 1200L) {
                     lastMetaSave = now
                     saveMeta(dir, probe.finalUrl, total, segments)
-                    // Aggressive proactive Slow-Segment Rescue (3.5s grace / 2.5s stall / <25% avg speed)
-                    if (autoRescue && conns > 1 && speed > 80_000.0) {
-                        val avgSegSpeed = speed / conns.toDouble()
+                    // Zero-Brake Endgame & Proactive Slow-Segment Rescue:
+                    // Even faster recycling in the final 15% or when <= 3 segments remain so downloads never brake at 90-99%!
+                    val activeLeft = segments.count { !it.isDone }
+                    val inEndgame = (total > 0L && remaining < total * 0.15) || activeLeft <= 3
+                    val graceMs = if (inEndgame) 1_800L else 3_000L
+                    val stallMs = if (inEndgame) 1_500L else 2_400L
+                    val slowRatio = if (inEndgame) 0.38 else 0.25
+                    if (autoRescue && conns >= 1 && speed > 50_000.0) {
+                        val avgSegSpeed = speed / conns.toDouble().coerceAtLeast(1.0)
                         for (s in segments) {
-                            if (!s.isDone && s.state == SegmentState.ACTIVE && s.remaining > 128L * 1024L && (now - s.startedMs > 3_500L)) {
+                            if (!s.isDone && s.state == SegmentState.ACTIVE && s.remaining > 64L * 1024L && (now - s.startedMs > graceMs)) {
                                 val segSpd = s.segSampler.speedBytesPerSec(now)
-                                if (now - s.lastProgressMs > 2500L || (segSpd < avgSegSpeed * 0.25 && segSpd > 0.0)) {
+                                if (now - s.lastProgressMs > stallMs || (conns > 1 && segSpd < avgSegSpeed * slowRatio && segSpd > 0.0)) {
                                     s.rescueRequested = true
                                 }
                             }
@@ -437,10 +464,12 @@ object IdmEngine {
                 if (seg.isDone || run.cancelFlag.get() || fatalError.get()) return
                 pendingWorkers.incrementAndGet()
                 pool.execute {
+                    runCatching { Thread.currentThread().priority = (Thread.NORM_PRIORITY + 1).coerceAtMost(Thread.MAX_PRIORITY) }
                     activeConns.incrementAndGet()
                     var completedNormally = false
                     try {
                         downloadSegmentLoop(
+                            taskClient = taskClient,
                             task = initialTask,
                             url = probe.finalUrl,
                             seg = seg,
@@ -550,6 +579,7 @@ object IdmEngine {
     }
 
     private fun downloadSegmentLoop(
+        taskClient: OkHttpClient,
         task: DownloadTask,
         url: String,
         seg: Segment,
@@ -574,7 +604,7 @@ object IdmEngine {
                 .build()
 
             try {
-                client.newCall(req).execute().use { resp ->
+                taskClient.newCall(req).execute().use { resp ->
                     if (resp.code == 403 || resp.code == 410) {
                         // Refresh expired CDN redirect URL automatically from permanent task.url
                         val refreshed = runCatching { probeUrl(task).finalUrl }.getOrNull()
@@ -653,6 +683,7 @@ object IdmEngine {
 
     private fun downloadSingleStream(
         ctx: Context,
+        taskClient: OkHttpClient,
         task: DownloadTask,
         url: String,
         fileName: String,
@@ -664,7 +695,7 @@ object IdmEngine {
     ) {
         val sampler = SpeedSampler(1000L)
         val req = buildRequest(url, task).build()
-        client.newCall(req).execute().use { resp ->
+        taskClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             val body = resp.body ?: throw IllegalStateException("Empty body")
             val total = if (knownTotal > 0L) knownTotal else body.contentLength()

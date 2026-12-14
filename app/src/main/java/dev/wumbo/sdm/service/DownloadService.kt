@@ -7,6 +7,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -17,6 +20,7 @@ import dev.wumbo.sdm.data.DownloadState
 import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.DownloadTask
 import dev.wumbo.sdm.data.Formatters
+import dev.wumbo.sdm.data.SdmPrefs
 import dev.wumbo.sdm.engine.IdmEngine
 import dev.wumbo.sdm.overlay.FloatingOverlayManager
 import dev.wumbo.sdm.ui.MainActivity
@@ -33,11 +37,13 @@ class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var overlayManager: FloatingOverlayManager
     private var tickerJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
         super.onCreate()
         overlayManager = FloatingOverlayManager(this)
         startForegroundSafe(buildNotification(emptyList()))
+        registerAutoReconnect()
 
         scope.launch {
             DownloadStore.overlayVisible.collect { visible ->
@@ -87,31 +93,38 @@ class DownloadService : Service() {
                 val cookie = intent.getStringExtra(EXTRA_COOKIE).orEmpty()
                 val referer = intent.getStringExtra(EXTRA_REFERER).orEmpty()
                 val ua = intent.getStringExtra(EXTRA_UA).orEmpty()
+                val customName = intent.getStringExtra(EXTRA_FILENAME).orEmpty().trim()
                 val showFloating = intent.getBooleanExtra(EXTRA_SHOW_FLOATING, true)
                 if (url.isNotBlank()) {
-                    val guessedName = Uri.parse(url).lastPathSegment?.takeIf { it.isNotBlank() } ?: "download"
+                    val guessedName = customName.ifBlank {
+                        Uri.parse(url).lastPathSegment?.takeIf { it.isNotBlank() } ?: "download"
+                    }
                     val task = DownloadStore.createTask(url, guessedName, cookie, referer, ua)
                     if (showFloating) {
                         DownloadStore.showOverlay(task.id, minimized = false)
                     }
-                    IdmEngine.start(this, task.id) { done ->
-                        notifyCompleted(done)
-                    }
+                    startOrQueue(task.id)
                 }
             }
             ACTION_PAUSE -> {
                 val id = intent.getLongExtra(EXTRA_TASK_ID, -1L)
-                if (id != -1L) IdmEngine.pause(id)
+                if (id != -1L) {
+                    IdmEngine.pause(id)
+                    pumpQueue()
+                }
             }
             ACTION_RESUME -> {
                 val id = intent.getLongExtra(EXTRA_TASK_ID, -1L)
                 if (id != -1L) {
-                    IdmEngine.start(this, id) { done -> notifyCompleted(done) }
+                    startOrQueue(id, forceImmediate = true)
                 }
             }
             ACTION_CANCEL -> {
                 val id = intent.getLongExtra(EXTRA_TASK_ID, -1L)
-                if (id != -1L) IdmEngine.cancelAndDiscard(this, id)
+                if (id != -1L) {
+                    IdmEngine.cancelAndDiscard(this, id)
+                    pumpQueue()
+                }
             }
             ACTION_SHOW_OVERLAY -> {
                 val id = intent.getLongExtra(EXTRA_TASK_ID, -1L).takeIf { it != -1L }
@@ -197,7 +210,65 @@ class DownloadService : Service() {
         nm.notify(task.id.toInt(), n)
     }
 
+    private fun startOrQueue(taskId: Long, forceImmediate: Boolean = false) {
+        val cap = SdmPrefs.settings.value.maxConcurrent
+        val activeCount = DownloadStore.tasks.value.count {
+            it.state == DownloadState.RUNNING || it.state == DownloadState.CONNECTING
+        }
+        // cap == 0 means Unlimited: all downloads run in parallel immediately!
+        if (forceImmediate || cap <= 0 || activeCount < cap) {
+            IdmEngine.start(this, taskId) { done ->
+                notifyCompleted(done)
+                pumpQueue()
+            }
+        } else {
+            DownloadStore.updateTask(taskId) { it.copy(state = DownloadState.QUEUED, error = "") }
+        }
+    }
+
+    private fun pumpQueue() {
+        val cap = SdmPrefs.settings.value.maxConcurrent
+        val tasks = DownloadStore.tasks.value
+        val activeCount = tasks.count {
+            it.state == DownloadState.RUNNING || it.state == DownloadState.CONNECTING
+        }
+        val slots = if (cap <= 0) Int.MAX_VALUE else (cap - activeCount).coerceAtLeast(0)
+        if (slots <= 0) return
+        val queued = tasks.filter { it.state == DownloadState.QUEUED }.take(slots)
+        for (t in queued) {
+            IdmEngine.start(this, t.id) { done ->
+                notifyCompleted(done)
+                pumpQueue()
+            }
+        }
+    }
+
+    private fun registerAutoReconnect() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scope.launch {
+                    val recoverable = DownloadStore.tasks.value.filter {
+                        it.state == DownloadState.FAILED && !it.needsCookie
+                    }
+                    for (t in recoverable) {
+                        startOrQueue(t.id)
+                    }
+                    pumpQueue()
+                }
+            }
+        }
+        runCatching {
+            cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
+            networkCallback = cb
+        }
+    }
+
     override fun onDestroy() {
+        networkCallback?.let { cb ->
+            runCatching { (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         overlayManager.hide()
         tickerJob?.cancel()
         scope.cancel()
@@ -221,6 +292,7 @@ class DownloadService : Service() {
         const val EXTRA_UA = "ua"
         const val EXTRA_TASK_ID = "task_id"
         const val EXTRA_SHOW_FLOATING = "show_floating"
+        const val EXTRA_FILENAME = "filename"
 
         fun enqueue(
             ctx: Context,
@@ -228,7 +300,8 @@ class DownloadService : Service() {
             cookie: String = "",
             referer: String = "",
             ua: String = "",
-            showFloating: Boolean = true
+            showFloating: Boolean = true,
+            fileName: String = ""
         ) {
             val i = Intent(ctx, DownloadService::class.java).apply {
                 action = ACTION_ENQUEUE
@@ -237,6 +310,7 @@ class DownloadService : Service() {
                 putExtra(EXTRA_REFERER, referer)
                 putExtra(EXTRA_UA, ua)
                 putExtra(EXTRA_SHOW_FLOATING, showFloating)
+                if (fileName.isNotBlank()) putExtra(EXTRA_FILENAME, fileName)
             }
             startServiceCompat(ctx, i)
         }

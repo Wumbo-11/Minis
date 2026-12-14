@@ -77,7 +77,10 @@ data class SdmStrings(
     val savedToast: String,
     val updateAvailable: String,
     val updateBtn: String,
-    val checkUpdateBtn: String
+    val checkUpdateBtn: String,
+    val windowSkinLabel: String,
+    val unlimitedLabel: String,
+    val customNameHint: String
 ) {
     fun themeLabel(mode: ThemeMode): String = when (mode) {
         ThemeMode.SYSTEM -> themeSystem
@@ -171,7 +174,10 @@ private val IdStrings = SdmStrings(
     savedToast = "Tersimpan",
     updateAvailable = "Pembaruan tersedia",
     updateBtn = "Unduh",
-    checkUpdateBtn = "Cek Pembaruan"
+    checkUpdateBtn = "Cek Pembaruan",
+    windowSkinLabel = "Tema Jendela (OS Skin)",
+    unlimitedLabel = "Tak Terbatas",
+    customNameHint = "Nama file (opsional)"
 )
 
 private val EnStrings = SdmStrings(
@@ -247,7 +253,10 @@ private val EnStrings = SdmStrings(
     savedToast = "Saved",
     updateAvailable = "Update available",
     updateBtn = "Update",
-    checkUpdateBtn = "Check for Updates"
+    checkUpdateBtn = "Check for Updates",
+    windowSkinLabel = "Window Skin (OS Theme)",
+    unlimitedLabel = "Unlimited",
+    customNameHint = "Custom file name (optional)"
 )
 
 fun stringsFor(lang: AppLanguage): SdmStrings = when (lang) {

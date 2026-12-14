@@ -79,14 +79,17 @@ object Formatters {
 
     fun formatEta(seconds: Long): String {
         if (seconds < 0L) return "--"
-        if (seconds == 0L) return "0d"
+        val isId = SdmPrefs.settings.value.language == AppLanguage.ID
+        val hU = if (isId) "j" else "h"
+        val sU = if (isId) "d" else "s"
+        if (seconds == 0L) return "0$sU"
         val h = seconds / 3600L
         val m = (seconds % 3600L) / 60L
         val s = seconds % 60L
         return when {
-            h > 0L -> String.format(Locale.US, "%dj %02dm", h, m)
-            m > 0L -> String.format(Locale.US, "%dm %02dd", m, s)
-            else -> String.format(Locale.US, "%dd", s)
+            h > 0L -> String.format(Locale.US, "%d%s %02dm", h, hU, m)
+            m > 0L -> String.format(Locale.US, "%dm %02d%s", m, s, sU)
+            else -> String.format(Locale.US, "%d%s", s, sU)
         }
     }
 }
