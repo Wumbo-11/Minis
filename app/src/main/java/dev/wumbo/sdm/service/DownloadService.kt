@@ -6,13 +6,16 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkRequest
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
+import java.util.Calendar
 import androidx.core.app.NotificationCompat
 import dev.wumbo.sdm.R
 import dev.wumbo.sdm.SdmApp
@@ -37,6 +40,7 @@ class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var overlayManager: FloatingOverlayManager
     private var tickerJob: Job? = null
+    private var schedulerJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
@@ -44,6 +48,7 @@ class DownloadService : Service() {
         overlayManager = FloatingOverlayManager(this)
         startForegroundSafe(buildNotification(emptyList()))
         registerAutoReconnect()
+        startSchedulerAndBatteryGuard()
 
         scope.launch {
             DownloadStore.overlayVisible.collect { visible ->
@@ -210,7 +215,55 @@ class DownloadService : Service() {
         nm.notify(task.id.toInt(), n)
     }
 
+    private fun isInsideScheduleWindow(): Boolean {
+        val s = SdmPrefs.settings.value
+        if (!s.scheduleEnabled) return true
+        val curHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val start = s.scheduleStartHour.coerceIn(0, 23)
+        val end = (start + 6) % 24
+        return if (start < end) curHour in start until end else (curHour >= start || curHour < end)
+    }
+
+    private fun isLowBatteryNotCharging(): Boolean {
+        if (!SdmPrefs.settings.value.pauseOnLowBattery) return false
+        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return false
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        if (charging || level < 0) return false
+        val pct = (level * 100) / scale
+        return pct <= 15
+    }
+
+    private fun startSchedulerAndBatteryGuard() {
+        schedulerJob = scope.launch {
+            while (true) {
+                delay(45_000L)
+                if (isLowBatteryNotCharging()) {
+                    val running = DownloadStore.tasks.value.filter {
+                        it.state == DownloadState.RUNNING || it.state == DownloadState.CONNECTING
+                    }
+                    for (t in running) {
+                        IdmEngine.pause(t.id)
+                        DownloadStore.updateTask(t.id) { it.copy(error = "Paused: Low battery (<15%)") }
+                    }
+                } else if (isInsideScheduleWindow()) {
+                    pumpQueue()
+                }
+            }
+        }
+    }
+
     private fun startOrQueue(taskId: Long, forceImmediate: Boolean = false) {
+        if (!forceImmediate && (!isInsideScheduleWindow() || isLowBatteryNotCharging())) {
+            val msg = if (isLowBatteryNotCharging()) "Queued: Low battery (<15%)" else {
+                val h = SdmPrefs.settings.value.scheduleStartHour
+                "Scheduled for %02d:00".format(h)
+            }
+            DownloadStore.updateTask(taskId) { it.copy(state = DownloadState.QUEUED, error = msg) }
+            return
+        }
         val cap = SdmPrefs.settings.value.maxConcurrent
         val activeCount = DownloadStore.tasks.value.count {
             it.state == DownloadState.RUNNING || it.state == DownloadState.CONNECTING
@@ -227,6 +280,7 @@ class DownloadService : Service() {
     }
 
     private fun pumpQueue() {
+        if (!isInsideScheduleWindow() || isLowBatteryNotCharging()) return
         val cap = SdmPrefs.settings.value.maxConcurrent
         val tasks = DownloadStore.tasks.value
         val activeCount = tasks.count {
@@ -270,6 +324,7 @@ class DownloadService : Service() {
         }
         networkCallback = null
         overlayManager.hide()
+        schedulerJob?.cancel()
         tickerJob?.cancel()
         scope.cancel()
         super.onDestroy()
@@ -328,6 +383,28 @@ class DownloadService : Service() {
 
         fun cancel(ctx: Context, taskId: Long) {
             IdmEngine.cancelAndDiscard(ctx, taskId)
+        }
+
+        fun pauseAll() {
+            val active = DownloadStore.tasks.value.filter {
+                it.state == DownloadState.RUNNING || it.state == DownloadState.CONNECTING || it.state == DownloadState.QUEUED
+            }
+            for (t in active) IdmEngine.pause(t.id)
+        }
+
+        fun resumeAll(ctx: Context) {
+            val paused = DownloadStore.tasks.value.filter { it.state == DownloadState.PAUSED }
+            for (t in paused) resume(ctx, t.id)
+        }
+
+        fun retryFailed(ctx: Context) {
+            val failed = DownloadStore.tasks.value.filter { it.state == DownloadState.FAILED }
+            for (t in failed) resume(ctx, t.id)
+        }
+
+        fun refreshUrlAndResume(ctx: Context, taskId: Long, newUrl: String) {
+            IdmEngine.refreshDownloadUrl(ctx, taskId, newUrl)
+            resume(ctx, taskId)
         }
 
         fun showOverlay(ctx: Context, taskId: Long? = null) {

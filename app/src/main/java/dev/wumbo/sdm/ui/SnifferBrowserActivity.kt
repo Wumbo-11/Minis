@@ -662,7 +662,11 @@ fun EmbeddedSnifferBrowser(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Text(
                                         text = "${s.radarDetected} (${radarItems.size})",
                                         style = MaterialTheme.typography.labelSmall,
@@ -670,6 +674,27 @@ fun EmbeddedSnifferBrowser(
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    if (radarItems.size > 1) {
+                                        Text(
+                                            text = s.downloadAllBtn,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.clickable {
+                                                radarItems.forEach { item ->
+                                                    DownloadService.enqueue(
+                                                        ctx,
+                                                        item.url,
+                                                        cookie = item.cookie,
+                                                        referer = item.referer,
+                                                        ua = item.userAgent,
+                                                        showFloating = Settings.canDrawOverlays(ctx)
+                                                    )
+                                                }
+                                                onDownloadStarted()
+                                            }
+                                        )
+                                    }
                                     Text(
                                         text = s.clearBtn,
                                         style = MaterialTheme.typography.labelSmall,

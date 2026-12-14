@@ -1,5 +1,7 @@
 package dev.wumbo.sdm.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -45,17 +47,27 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Minimize
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -114,13 +126,16 @@ import dev.wumbo.sdm.data.ThemeMode
 import dev.wumbo.sdm.data.UpdateChecker
 import dev.wumbo.sdm.data.WindowSkin
 import dev.wumbo.sdm.data.rememberSdmStrings
+import dev.wumbo.sdm.engine.IdmEngine
 import dev.wumbo.sdm.overlay.openDownloadedFile
 import dev.wumbo.sdm.service.DownloadService
 import dev.wumbo.sdm.ui.BrowserController
 import dev.wumbo.sdm.ui.BrowserSessionStore
 import dev.wumbo.sdm.ui.CookieGrabberActivity
 import dev.wumbo.sdm.ui.EmbeddedSnifferBrowser
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -867,18 +882,21 @@ fun SdmFloatingCard(
                 }
             }
 
-            // Inline Add URL Bar (with optional custom file name)
+            // Inline Add URL Bar (supports single URL + custom name OR batch multi-line URLs!)
             AnimatedVisibility(visible = showAddBar) {
                 InlineAddUrlBar(
                     s = s,
-                    onAdd = { url, customName ->
+                    onAddBatch = { urls, customName ->
                         showAddBar = false
-                        DownloadService.enqueue(
-                            ctx,
-                            url,
-                            showFloating = Settings.canDrawOverlays(ctx),
-                            fileName = customName
-                        )
+                        val showFloat = Settings.canDrawOverlays(ctx)
+                        urls.forEachIndexed { idx, u ->
+                            DownloadService.enqueue(
+                                ctx,
+                                u,
+                                showFloating = showFloat,
+                                fileName = if (urls.size == 1 && idx == 0) customName else ""
+                            )
+                        }
                         scope.launch { pagerState.animateScrollToPage(1) }
                     }
                 )
@@ -909,7 +927,14 @@ fun SdmFloatingCard(
                     } else {
                         Box(modifier = Modifier.fillMaxSize())
                     }
-                    1 -> ActiveDownloadsList(activeTasks = activeTasks, ctx = ctx, s = s, skin = skin, onShowAdd = { showAddBar = true })
+                    1 -> ActiveDownloadsList(
+                        activeTasks = activeTasks,
+                        ctx = ctx,
+                        s = s,
+                        skin = skin,
+                        onShowAdd = { showAddBar = true },
+                        onRequestFocusable = onRequestFocusable
+                    )
                     2 -> CompletedFilesList(completedTasks = completedTasks, ctx = ctx, s = s)
                     3 -> CompactSettingsList(ctx = ctx, s = s, onRequestFocusable = onRequestFocusable)
                 }
@@ -975,11 +1000,23 @@ fun SdmFloatingCard(
     }
 }
 
+private fun copyToClipboard(ctx: Context, label: String, text: String) {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+}
+
 @Composable
-private fun InlineAddUrlBar(s: SdmStrings, onAdd: (String, String) -> Unit) {
+private fun InlineAddUrlBar(s: SdmStrings, onAddBatch: (List<String>, String) -> Unit) {
     val ctx = LocalContext.current
-    var url by remember { mutableStateOf("") }
+    var urlInput by remember { mutableStateOf("") }
     var customName by remember { mutableStateOf("") }
+
+    val detectedUrls = remember(urlInput) {
+        urlInput.split(Regex("[\\r\\n\\s]+"))
+            .mapNotNull { LinkCatcher.extractUrl(it) }
+            .distinct()
+    }
 
     Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -987,42 +1024,54 @@ private fun InlineAddUrlBar(s: SdmStrings, onAdd: (String, String) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             OutlinedTextField(
-                value = url,
-                onValueChange = { url = it },
+                value = urlInput,
+                onValueChange = { urlInput = it },
                 placeholder = { Text(s.addLinkHint, style = MaterialTheme.typography.bodySmall) },
-                singleLine = true,
+                maxLines = 3,
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(14.dp)
             )
             IconButton(
                 onClick = {
-                    val clip = LinkCatcher.readClipboardUrl(ctx)
-                    if (clip != null) url = clip
-                    else Toast.makeText(ctx, s.pasteEmpty, Toast.LENGTH_SHORT).show()
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val rawClip = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty().trim()
+                    val single = LinkCatcher.readClipboardUrl(ctx)
+                    when {
+                        rawClip.lines().count { LinkCatcher.extractUrl(it) != null } > 1 -> urlInput = rawClip
+                        single != null -> urlInput = single
+                        else -> Toast.makeText(ctx, s.pasteEmpty, Toast.LENGTH_SHORT).show()
+                    }
                 }
             ) {
                 Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", tint = MaterialTheme.colorScheme.primary)
             }
             Button(
                 onClick = {
-                    val valid = LinkCatcher.extractUrl(url)
-                    if (valid != null) onAdd(valid, customName.trim())
-                    else Toast.makeText(ctx, s.invalidUrl, Toast.LENGTH_SHORT).show()
+                    if (detectedUrls.isNotEmpty()) {
+                        onAddBatch(detectedUrls, customName.trim())
+                    } else {
+                        Toast.makeText(ctx, s.invalidUrl, Toast.LENGTH_SHORT).show()
+                    }
                 },
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
             ) {
-                Text(s.downloadBtn, style = MaterialTheme.typography.labelMedium)
+                Text(
+                    if (detectedUrls.size > 1) "${s.downloadBtn} (${detectedUrls.size})" else s.downloadBtn,
+                    style = MaterialTheme.typography.labelMedium
+                )
             }
         }
-        OutlinedTextField(
-            value = customName,
-            onValueChange = { customName = it },
-            placeholder = { Text(s.customNameHint, style = MaterialTheme.typography.bodySmall) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
-        )
+        if (detectedUrls.size <= 1) {
+            OutlinedTextField(
+                value = customName,
+                onValueChange = { customName = it },
+                placeholder = { Text(s.customNameHint, style = MaterialTheme.typography.bodySmall) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+        }
     }
 }
 
@@ -1032,7 +1081,8 @@ private fun ActiveDownloadsList(
     ctx: Context,
     s: SdmStrings,
     skin: WindowSkin = WindowSkin.MODERN,
-    onShowAdd: () -> Unit
+    onShowAdd: () -> Unit,
+    onRequestFocusable: (Boolean) -> Unit = {}
 ) {
     if (activeTasks.isEmpty()) {
         Box(
@@ -1073,25 +1123,84 @@ private fun ActiveDownloadsList(
         return
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        items(activeTasks, key = { it.id }) { task ->
-            DownloadItemCard(task = task, ctx = ctx, s = s, skin = skin)
+    val hasRunning = activeTasks.any { it.state == DownloadState.RUNNING || it.state == DownloadState.CONNECTING || it.state == DownloadState.QUEUED }
+    val hasPaused = activeTasks.any { it.state == DownloadState.PAUSED }
+    val hasFailed = activeTasks.any { it.state == DownloadState.FAILED }
+
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (activeTasks.size >= 2 || hasFailed) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (hasRunning) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.clickable { DownloadService.pauseAll() }
+                    ) {
+                        Text(s.pauseAllBtn, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                    }
+                }
+                if (hasPaused) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
+                        modifier = Modifier.clickable { DownloadService.resumeAll(ctx) }
+                    ) {
+                        Text(s.resumeAllBtn, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                    }
+                }
+                if (hasFailed) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                        modifier = Modifier.clickable { DownloadService.retryFailed(ctx) }
+                    ) {
+                        Text(s.retryFailedBtn, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                    }
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(activeTasks, key = { it.id }) { task ->
+                DownloadItemCard(
+                    task = task,
+                    ctx = ctx,
+                    s = s,
+                    skin = skin,
+                    onRequestFocusable = onRequestFocusable
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun DownloadItemCard(task: DownloadTask, ctx: Context, s: SdmStrings, skin: WindowSkin = WindowSkin.MODERN) {
+private fun DownloadItemCard(
+    task: DownloadTask,
+    ctx: Context,
+    s: SdmStrings,
+    skin: WindowSkin = WindowSkin.MODERN,
+    onRequestFocusable: (Boolean) -> Unit = {}
+) {
     val live = rememberLiveTelemetry(task)
+    var showDetails by remember(task.id) { mutableStateOf(false) }
+    var showRefreshInput by remember(task.id) { mutableStateOf(false) }
+    var refreshUrlDraft by remember(task.id) { mutableStateOf("") }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier.clickable { showDetails = !showDetails }
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1194,14 +1303,14 @@ private fun DownloadItemCard(task: DownloadTask, ctx: Context, s: SdmStrings, sk
                         onClick = { DownloadService.pause(ctx, task.id) },
                         modifier = Modifier.size(34.dp)
                     ) {
-                        Icon(Icons.Rounded.Pause, contentDescription = "Jeda", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.Pause, contentDescription = "Pause", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     }
                 } else {
                     IconButton(
                         onClick = { DownloadService.resume(ctx, task.id) },
                         modifier = Modifier.size(34.dp)
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Lanjut", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     }
                 }
 
@@ -1209,7 +1318,7 @@ private fun DownloadItemCard(task: DownloadTask, ctx: Context, s: SdmStrings, sk
                     onClick = { DownloadService.cancel(ctx, task.id) },
                     modifier = Modifier.size(34.dp)
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Batal", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }
 
@@ -1222,19 +1331,96 @@ private fun DownloadItemCard(task: DownloadTask, ctx: Context, s: SdmStrings, sk
                     overflow = TextOverflow.Ellipsis
                 )
             }
+
+            // Expandable lightweight IDM Quick Actions (Copy URL & Refresh Expired Link)
+            AnimatedVisibility(visible = showDetails) {
+                Column(modifier = Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.clickable { copyToClipboard(ctx, "URL", task.url) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(12.dp))
+                                Text(s.copyUrlBtn, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.clickable {
+                                showRefreshInput = !showRefreshInput
+                                onRequestFocusable(showRefreshInput)
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(12.dp))
+                                Text(s.refreshLinkBtn, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showRefreshInput) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = refreshUrlDraft,
+                                onValueChange = {
+                                    onRequestFocusable(true)
+                                    refreshUrlDraft = it
+                                },
+                                placeholder = { Text("Paste new mirror URL...", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            Button(
+                                onClick = {
+                                    val valid = LinkCatcher.extractUrl(refreshUrlDraft)
+                                    if (valid != null) {
+                                        onRequestFocusable(false)
+                                        showRefreshInput = false
+                                        refreshUrlDraft = ""
+                                        DownloadService.refreshUrlAndResume(ctx, task.id, valid)
+                                        Toast.makeText(ctx, "Link updated & resuming", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(ctx, s.invalidUrl, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Text("OK", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context, s: SdmStrings) {
+    val scope = rememberCoroutineScope()
     var filterIdx by remember { mutableStateOf(0) }
     val filters = listOf(s.filterAll, s.filterVideo, s.filterApk, s.filterArchive, s.filterDocs)
     val filtered = remember(completedTasks, filterIdx) {
         completedTasks.filter { t ->
             val n = t.fileName.lowercase()
             when (filterIdx) {
-                1 -> n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".webm") || n.endsWith(".mov")
+                1 -> n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".webm") || n.endsWith(".mov") || n.endsWith(".ts")
                 2 -> n.endsWith(".apk") || n.endsWith(".apks") || n.endsWith(".xapk")
                 3 -> n.endsWith(".zip") || n.endsWith(".rar") || n.endsWith(".7z") || n.endsWith(".tar.gz")
                 4 -> n.endsWith(".pdf") || n.endsWith(".doc") || n.endsWith(".docx") || n.endsWith(".txt")
@@ -1248,13 +1434,23 @@ private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context,
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             filters.forEachIndexed { idx, f ->
                 FilterChip(
                     selected = filterIdx == idx,
                     onClick = { filterIdx = idx },
                     label = { Text(f, style = MaterialTheme.typography.labelSmall) }
+                )
+            }
+            if (completedTasks.isNotEmpty()) {
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        completedTasks.forEach { DownloadStore.removeTask(it.id) }
+                    },
+                    label = { Text(s.clearBtn, style = MaterialTheme.typography.labelSmall) }
                 )
             }
         }
@@ -1274,67 +1470,205 @@ private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context,
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(filtered, key = { it.id }) { task ->
+                    var expanded by remember(task.id) { mutableStateOf(false) }
+                    var hashResult by remember(task.id) { mutableStateOf("") }
+                    var computingHash by remember(task.id) { mutableStateOf(false) }
+
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                        modifier = Modifier.clickable { expanded = !expanded }
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = Color(0xFF16A34A),
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = task.fileName,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = Formatters.formatBytesExact(task.totalBytes),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(onClick = { openDownloadedFile(ctx, task) }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Rounded.FolderOpen, contentDescription = "Buka", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (task.savedUri.isNotBlank()) {
-                                        val share = Intent(Intent.ACTION_SEND).apply {
-                                            type = task.mimeType.ifBlank { "*/*" }
-                                            putExtra(Intent.EXTRA_STREAM, Uri.parse(task.savedUri))
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                        DownloadStore.setOverlayMinimized(true)
-                                        ctx.startActivity(Intent.createChooser(share, "Bagikan file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                    }
-                                },
-                                modifier = Modifier.size(30.dp)
+                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.Share, contentDescription = "Bagikan", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color(0xFF16A34A),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = task.fileName,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = Formatters.formatBytesExact(task.totalBytes),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(onClick = { openDownloadedFile(ctx, task) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Rounded.FolderOpen, contentDescription = "Open", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (task.savedUri.isNotBlank()) {
+                                            val share = Intent(Intent.ACTION_SEND).apply {
+                                                type = task.mimeType.ifBlank { "*/*" }
+                                                putExtra(Intent.EXTRA_STREAM, Uri.parse(task.savedUri))
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            DownloadStore.setOverlayMinimized(true)
+                                            ctx.startActivity(Intent.createChooser(share, "Share file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        }
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = "Share", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                                }
+                                IconButton(onClick = { DownloadStore.removeTask(task.id) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                                }
                             }
-                            IconButton(onClick = { DownloadStore.removeTask(task.id) }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Rounded.Delete, contentDescription = "Hapus", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+
+                            AnimatedVisibility(visible = expanded) {
+                                Column(modifier = Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                            modifier = Modifier.clickable { copyToClipboard(ctx, "URL", task.url) }
+                                        ) {
+                                            Text(s.copyUrlBtn, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            modifier = Modifier.clickable {
+                                                if (computingHash) return@clickable
+                                                computingHash = true
+                                                scope.launch {
+                                                    val h = withContext(Dispatchers.IO) {
+                                                        IdmEngine.computeChecksum(ctx, task.savedUri, "SHA-256")
+                                                    }
+                                                    hashResult = if (h != null) "SHA-256: $h" else "Unavailable"
+                                                    computingHash = false
+                                                }
+                                            }
+                                        ) {
+                                            Text(if (computingHash) "..." else "SHA-256", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            modifier = Modifier.clickable {
+                                                if (computingHash) return@clickable
+                                                computingHash = true
+                                                scope.launch {
+                                                    val h = withContext(Dispatchers.IO) {
+                                                        IdmEngine.computeChecksum(ctx, task.savedUri, "MD5")
+                                                    }
+                                                    hashResult = if (h != null) "MD5: $h" else "Unavailable"
+                                                    computingHash = false
+                                                }
+                                            }
+                                        ) {
+                                            Text("MD5", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                        }
+                                    }
+                                    if (hashResult.isNotBlank()) {
+                                        Text(
+                                            text = hashResult,
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.clickable { copyToClipboard(ctx, "Hash", hashResult.substringAfter(": ")) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsAccordionCard(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggle() }
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    content()
                 }
             }
         }
@@ -1349,6 +1683,16 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
     var homepageDraft by remember(settings.browserHomepage) { mutableStateOf(settings.browserHomepage) }
     var threadsDraft by remember(settings.threads) { mutableFloatStateOf(settings.threads.toFloat()) }
     var opacityDraft by remember(settings.overlayOpacity) { mutableFloatStateOf(settings.overlayOpacity) }
+    var openSection by remember { mutableStateOf(0) } // 0..4 collapsible accordion
+
+    val speedLabel = when (settings.speedLimitKbps) {
+        0 -> s.unlimitedLabel
+        500 -> "500 KB/s"
+        1024 -> "1 MB/s"
+        2048 -> "2 MB/s"
+        5120 -> "5 MB/s"
+        else -> "${settings.speedLimitKbps} KB/s"
+    }
 
     Column(
         modifier = Modifier
@@ -1356,288 +1700,313 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Language quick switcher
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        // 1. Speed & Engine
+        SettingsAccordionCard(
+            icon = Icons.Rounded.Speed,
+            title = s.secSpeedEngine,
+            summary = "${settings.threads}T • ${if (settings.maxConcurrent == 0) "∞" else "${settings.maxConcurrent}"} • $speedLabel",
+            expanded = openSection == 0,
+            onToggle = { openSection = if (openSection == 0) -1 else 0 }
         ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(s.languageLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppLanguage.entries.forEach { lang ->
-                        FilterChip(
-                            selected = settings.language == lang,
-                            onClick = { SdmPrefs.update { it.copy(language = lang) } },
-                            label = { Text(lang.label, style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                }
-            }
-        }
+            Text(
+                "${s.parallelConns}: ${threadsDraft.roundToInt()} Thread",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Slider(
+                value = threadsDraft,
+                onValueChange = { threadsDraft = it },
+                onValueChangeFinished = {
+                    SdmPrefs.update { it.copy(threads = threadsDraft.roundToInt().coerceIn(4, 32)) }
+                },
+                valueRange = 4f..32f,
+                steps = 6
+            )
 
-        // Permissions quick row
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-        ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(s.overlayPermTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        Text(
-                            if (hasOverlay) s.overlayPermActive else s.overlayPermNeeded,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (hasOverlay) Color(0xFF16A34A) else MaterialTheme.colorScheme.error
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            DownloadStore.setOverlayMinimized(true)
-                            ctx.startActivity(
-                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text(if (hasOverlay) s.manageBtn else s.allowBtn, style = MaterialTheme.typography.labelSmall) }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(s.autoCatchTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        Text(
-                            if (hasAccessibility) s.autoCatchActive else s.autoCatchSubtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            DownloadStore.setOverlayMinimized(true)
-                            ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text(if (hasAccessibility) s.activeBtn else s.openBtn, style = MaterialTheme.typography.labelSmall) }
-                }
-            }
-        }
-
-        // Threads & Booster
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-        ) {
-            Column(modifier = Modifier.padding(10.dp)) {
-                Text(
-                    "${s.parallelConns}: ${threadsDraft.roundToInt()} Thread",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Slider(
-                    value = threadsDraft,
-                    onValueChange = { threadsDraft = it },
-                    onValueChangeFinished = {
-                        SdmPrefs.update { it.copy(threads = threadsDraft.roundToInt().coerceIn(4, 32)) }
-                    },
-                    valueRange = 4f..32f,
-                    steps = 6
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(s.slowRescue, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                    Switch(checked = settings.autoRescue, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoRescue = v) } })
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(s.autoCatchClipboard, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                    Switch(checked = settings.autoCatchClipboard, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoCatchClipboard = v) } })
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(s.wifiOnlyLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                    Switch(checked = settings.wifiOnly, onCheckedChange = { v -> SdmPrefs.update { it.copy(wifiOnly = v) } })
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "${s.maxConcurrentLabel}: ${if (settings.maxConcurrent == 0) "∞ (${s.unlimitedLabel})" else "${settings.maxConcurrent}"}",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(0, 1, 2, 3, 4).forEach { count ->
-                        FilterChip(
-                            selected = settings.maxConcurrent == count,
-                            onClick = { SdmPrefs.update { it.copy(maxConcurrent = count) } },
-                            label = {
-                                Text(
-                                    if (count == 0) "∞" else "$count",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Theme, OS Window Skin & Appearance
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-        ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(s.windowSkinLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    WindowSkin.entries.forEach { skinOpt ->
-                        FilterChip(
-                            selected = settings.windowSkin == skinOpt,
-                            onClick = { SdmPrefs.update { it.copy(windowSkin = skinOpt) } },
-                            label = { Text(skinOpt.label, style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(s.webDarkModeLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                    Switch(checked = settings.webDarkMode, onCheckedChange = { v -> SdmPrefs.update { it.copy(webDarkMode = v) } })
-                }
-
-                Text(
-                    "${s.floatingOpacity}: ${(opacityDraft * 100).roundToInt()}%",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Slider(
-                    value = opacityDraft,
-                    onValueChange = { opacityDraft = it },
-                    onValueChangeFinished = {
-                        SdmPrefs.update { it.copy(overlayOpacity = opacityDraft.coerceIn(0.35f, 1.0f)) }
-                    },
-                    valueRange = 0.35f..1.0f
-                )
-
-                Text(s.themeLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    ThemeMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = settings.themeMode == mode,
-                            onClick = { SdmPrefs.update { it.copy(themeMode = mode) } },
-                            label = { Text(s.themeLabel(mode), style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                }
-
-                Text(s.paletteLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    PaletteStyle.entries.forEach { style ->
-                        FilterChip(
-                            selected = settings.paletteStyle == style,
-                            onClick = { SdmPrefs.update { it.copy(paletteStyle = style) } },
-                            label = { Text(style.label, style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                }
-
-                Text(s.bgLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    BackgroundStyle.entries.forEach { bg ->
-                        FilterChip(
-                            selected = settings.backgroundStyle == bg,
-                            onClick = { SdmPrefs.update { it.copy(backgroundStyle = bg) } },
-                            label = { Text(s.bgLabel(bg), style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Custom Homepage & DNS (DoH)
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-        ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(s.dnsLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    DnsMode.entries.forEach { dns ->
-                        FilterChip(
-                            selected = settings.dnsMode == dns,
-                            onClick = { SdmPrefs.update { it.copy(dnsMode = dns) } },
-                            label = { Text(dns.label, style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                }
-
-                Text(s.homepageLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedTextField(
-                        value = homepageDraft,
-                        onValueChange = {
-                            onRequestFocusable(true)
-                            homepageDraft = it
-                        },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    Button(
-                        onClick = {
-                            onRequestFocusable(false)
-                            val clean = homepageDraft.trim().ifBlank { "https://www.google.com" }
-                            SdmPrefs.update { it.copy(browserHomepage = clean) }
-                            Toast.makeText(ctx, s.savedToast, Toast.LENGTH_SHORT).show()
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text("OK", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-        }
-
-        // App Version & Manual Update Check
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-        ) {
+            Text(
+                "${s.speedLimiterLabel}: $speedLabel",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold
+            )
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                listOf(0 to "∞", 500 to "500K", 1024 to "1M", 2048 to "2M", 5120 to "5M").forEach { (kbps, lbl) ->
+                    FilterChip(
+                        selected = settings.speedLimitKbps == kbps,
+                        onClick = { SdmPrefs.update { it.copy(speedLimitKbps = kbps) } },
+                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            Text(
+                "${s.maxConcurrentLabel}: ${if (settings.maxConcurrent == 0) "∞ (${s.unlimitedLabel})" else "${settings.maxConcurrent}"}",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(0, 1, 2, 3, 4).forEach { count ->
+                    FilterChip(
+                        selected = settings.maxConcurrent == count,
+                        onClick = { SdmPrefs.update { it.copy(maxConcurrent = count) } },
+                        label = { Text(if (count == 0) "∞" else "$count", style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(s.slowRescue, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                Switch(checked = settings.autoRescue, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoRescue = v) } })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(s.wifiOnlyLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                Switch(checked = settings.wifiOnly, onCheckedChange = { v -> SdmPrefs.update { it.copy(wifiOnly = v) } })
+            }
+        }
+
+        // 2. Storage & Scheduler
+        SettingsAccordionCard(
+            icon = Icons.Rounded.Folder,
+            title = s.secStorageSchedule,
+            summary = "${if (settings.autoCategorize) "Auto-Sort" else "Single Folder"} • ${if (settings.scheduleEnabled) "%02d:00".format(settings.scheduleStartHour) else "Instant"}",
+            expanded = openSection == 1,
+            onToggle = { openSection = if (openSection == 1) -1 else 1 }
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(s.autoCategorizeLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                Switch(checked = settings.autoCategorize, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoCategorize = v) } })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(s.lowBatteryPauseLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                Switch(checked = settings.pauseOnLowBattery, onCheckedChange = { v -> SdmPrefs.update { it.copy(pauseOnLowBattery = v) } })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(s.schedulerLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                Switch(checked = settings.scheduleEnabled, onCheckedChange = { v -> SdmPrefs.update { it.copy(scheduleEnabled = v) } })
+            }
+            AnimatedVisibility(visible = settings.scheduleEnabled) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0, 1, 2, 3, 22, 23).forEach { hr ->
+                        FilterChip(
+                            selected = settings.scheduleStartHour == hr,
+                            onClick = { SdmPrefs.update { it.copy(scheduleStartHour = hr) } },
+                            label = { Text("%02d:00".format(hr), style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Appearance & OS Skins
+        SettingsAccordionCard(
+            icon = Icons.Rounded.Palette,
+            title = s.secAppearance,
+            summary = "${settings.windowSkin.label} • ${s.themeLabel(settings.themeMode)}",
+            expanded = openSection == 2,
+            onToggle = { openSection = if (openSection == 2) -1 else 2 }
+        ) {
+            Text(s.windowSkinLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                WindowSkin.entries.forEach { skinOpt ->
+                    FilterChip(
+                        selected = settings.windowSkin == skinOpt,
+                        onClick = { SdmPrefs.update { it.copy(windowSkin = skinOpt) } },
+                        label = { Text(skinOpt.label, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            Text(
+                "${s.floatingOpacity}: ${(opacityDraft * 100).roundToInt()}%",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Slider(
+                value = opacityDraft,
+                onValueChange = { opacityDraft = it },
+                onValueChangeFinished = {
+                    SdmPrefs.update { it.copy(overlayOpacity = opacityDraft.coerceIn(0.35f, 1.0f)) }
+                },
+                valueRange = 0.35f..1.0f
+            )
+
+            Text(s.themeLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ThemeMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = settings.themeMode == mode,
+                        onClick = { SdmPrefs.update { it.copy(themeMode = mode) } },
+                        label = { Text(s.themeLabel(mode), style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            Text(s.paletteLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PaletteStyle.entries.forEach { style ->
+                    FilterChip(
+                        selected = settings.paletteStyle == style,
+                        onClick = { SdmPrefs.update { it.copy(paletteStyle = style) } },
+                        label = { Text(style.label, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            Text(s.bgLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                BackgroundStyle.entries.forEach { bg ->
+                    FilterChip(
+                        selected = settings.backgroundStyle == bg,
+                        onClick = { SdmPrefs.update { it.copy(backgroundStyle = bg) } },
+                        label = { Text(s.bgLabel(bg), style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+        }
+
+        // 4. Browser & Network
+        SettingsAccordionCard(
+            icon = Icons.Rounded.Public,
+            title = s.secBrowserNet,
+            summary = "${if (settings.webDarkMode) "Dark Web" else "Light Web"} • ${settings.dnsMode.label}",
+            expanded = openSection == 3,
+            onToggle = { openSection = if (openSection == 3) -1 else 3 }
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(s.webDarkModeLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                Switch(checked = settings.webDarkMode, onCheckedChange = { v -> SdmPrefs.update { it.copy(webDarkMode = v) } })
+            }
+
+            Text(s.dnsLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DnsMode.entries.forEach { dns ->
+                    FilterChip(
+                        selected = settings.dnsMode == dns,
+                        onClick = { SdmPrefs.update { it.copy(dnsMode = dns) } },
+                        label = { Text(dns.label, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            Text(s.homepageLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = homepageDraft,
+                    onValueChange = {
+                        onRequestFocusable(true)
+                        homepageDraft = it
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Button(
+                    onClick = {
+                        onRequestFocusable(false)
+                        val clean = homepageDraft.trim().ifBlank { "https://www.google.com" }
+                        SdmPrefs.update { it.copy(browserHomepage = clean) }
+                        Toast.makeText(ctx, s.savedToast, Toast.LENGTH_SHORT).show()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text("OK", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+
+        // 5. System, Permissions & Updates
+        SettingsAccordionCard(
+            icon = Icons.Rounded.Tune,
+            title = s.secSystemUpdates,
+            summary = "${settings.language.label} • v${BuildConfig.VERSION_NAME}",
+            expanded = openSection == 4,
+            onToggle = { openSection = if (openSection == 4) -1 else 4 }
+        ) {
+            Text(s.languageLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppLanguage.entries.forEach { lang ->
+                    FilterChip(
+                        selected = settings.language == lang,
+                        onClick = { SdmPrefs.update { it.copy(language = lang) } },
+                        label = { Text(lang.label, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(s.autoCatchClipboard, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                Switch(checked = settings.autoCatchClipboard, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoCatchClipboard = v) } })
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Minis", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text(s.overlayPermTitle, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "v${BuildConfig.VERSION_NAME}",
+                        if (hasOverlay) s.overlayPermActive else s.overlayPermNeeded,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasOverlay) Color(0xFF16A34A) else MaterialTheme.colorScheme.error
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        DownloadStore.setOverlayMinimized(true)
+                        ctx.startActivity(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) { Text(if (hasOverlay) s.manageBtn else s.allowBtn, style = MaterialTheme.typography.labelSmall) }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(s.autoCatchTitle, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (hasAccessibility) s.autoCatchActive else s.autoCatchSubtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                OutlinedButton(
+                    onClick = {
+                        DownloadStore.setOverlayMinimized(true)
+                        ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) { Text(if (hasAccessibility) s.activeBtn else s.openBtn, style = MaterialTheme.typography.labelSmall) }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Minis v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
                     onClick = {

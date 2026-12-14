@@ -33,6 +33,7 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -203,6 +204,42 @@ object IdmEngine {
                 it.copy(state = DownloadState.PAUSED, speedBytesPerSec = 0.0, activeConnections = 0)
             } else it
         }
+    }
+
+    fun refreshDownloadUrl(ctx: Context, taskId: Long, newUrl: String) {
+        val clean = newUrl.trim()
+        if (clean.isBlank()) return
+        pause(taskId)
+        val dir = workDir(ctx, taskId)
+        val mf = metaFile(dir)
+        if (mf.exists()) {
+            runCatching {
+                val o = JSONObject(mf.readText())
+                o.put("url", clean)
+                val tmp = File(dir, "state.meta.tmp")
+                tmp.writeText(o.toString())
+                tmp.renameTo(mf)
+            }
+        }
+        DownloadStore.updateTask(taskId) {
+            it.copy(url = clean, finalUrl = clean, error = "", needsCookie = false)
+        }
+    }
+
+    fun computeChecksum(ctx: Context, savedUri: String, algorithm: String = "SHA-256"): String? {
+        if (savedUri.isBlank()) return null
+        return runCatching {
+            val md = MessageDigest.getInstance(algorithm)
+            val buf = ByteArray(128 * 1024)
+            ctx.contentResolver.openInputStream(Uri.parse(savedUri))?.use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n == -1) break
+                    if (n > 0) md.update(buf, 0, n)
+                }
+            } ?: return null
+            md.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
     }
 
     fun cancelAndDiscard(ctx: Context, taskId: Long) {
@@ -662,6 +699,14 @@ object IdmEngine {
                                 seg.segSampler.record(n.toLong(), now)
                                 retries = 0
                                 lastReadCheck = now
+                                // Lightweight optional Speed Limiter (0% overhead when Unlimited / 0)
+                                val limitKbps = SdmPrefs.settings.value.speedLimitKbps
+                                if (limitKbps > 0) {
+                                    val limitBps = limitKbps.toDouble() * 1024.0
+                                    if (sampler.speedBytesPerSec(now) > limitBps) {
+                                        Thread.sleep(35L)
+                                    }
+                                }
                             } else if (autoRescue && System.currentTimeMillis() - lastReadCheck > 2800L) {
                                 flushWriteBuf()
                                 throw IllegalStateException("Slow segment stall")
@@ -880,29 +925,47 @@ object IdmEngine {
         }.getOrDefault(false)
     }
 
+    private fun categorySubfolder(fileName: String, mimeType: String): String {
+        val n = fileName.lowercase()
+        val m = mimeType.lowercase()
+        return when {
+            n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".webm") || n.endsWith(".mov") || n.endsWith(".ts") || m.startsWith("video/") -> "Videos"
+            n.endsWith(".apk") || n.endsWith(".apks") || n.endsWith(".xapk") -> "APK"
+            n.endsWith(".zip") || n.endsWith(".rar") || n.endsWith(".7z") || n.endsWith(".tar.gz") || n.endsWith(".xz") -> "Archives"
+            n.endsWith(".mp3") || n.endsWith(".m4a") || n.endsWith(".flac") || n.endsWith(".wav") || m.startsWith("audio/") -> "Audio"
+            n.endsWith(".pdf") || n.endsWith(".doc") || n.endsWith(".docx") || n.endsWith(".txt") || n.endsWith(".epub") -> "Documents"
+            else -> "Other"
+        }
+    }
+
     internal fun exportToDownloads(ctx: Context, src: File, fileName: String, mimeType: String): String {
+        val sub = if (SdmPrefs.settings.value.autoCategorize) {
+            "Minis/${categorySubfolder(fileName, mimeType)}"
+        } else {
+            "Minis"
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/SDM")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$sub")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = ctx.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Gagal membuat file di Downloads")
+                ?: throw IllegalStateException("Failed to create file in Downloads")
             resolver.openOutputStream(uri)?.use { out ->
                 FileInputStream(src).use { input ->
                     input.copyTo(out, 256 * 1024)
                 }
-            } ?: throw IllegalStateException("Gagal menulis ke Downloads")
+            } ?: throw IllegalStateException("Failed to write to Downloads")
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
             return uri.toString()
         } else {
             @Suppress("DEPRECATION")
-            val dlDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SDM").apply { mkdirs() }
+            val dlDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), sub).apply { mkdirs() }
             var dest = File(dlDir, fileName)
             var idx = 1
             val base = fileName.substringBeforeLast('.', fileName)

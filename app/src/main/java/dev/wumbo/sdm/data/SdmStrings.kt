@@ -80,7 +80,22 @@ data class SdmStrings(
     val checkUpdateBtn: String,
     val windowSkinLabel: String,
     val unlimitedLabel: String,
-    val customNameHint: String
+    val customNameHint: String,
+    val speedLimiterLabel: String,
+    val autoCategorizeLabel: String,
+    val lowBatteryPauseLabel: String,
+    val schedulerLabel: String,
+    val pauseAllBtn: String,
+    val resumeAllBtn: String,
+    val retryFailedBtn: String,
+    val refreshLinkBtn: String,
+    val copyUrlBtn: String,
+    val downloadAllBtn: String,
+    val secSpeedEngine: String,
+    val secStorageSchedule: String,
+    val secAppearance: String,
+    val secBrowserNet: String,
+    val secSystemUpdates: String
 ) {
     fun themeLabel(mode: ThemeMode): String = when (mode) {
         ThemeMode.SYSTEM -> themeSystem
@@ -177,7 +192,22 @@ private val IdStrings = SdmStrings(
     checkUpdateBtn = "Cek Pembaruan",
     windowSkinLabel = "Tema Jendela (OS Skin)",
     unlimitedLabel = "Tak Terbatas",
-    customNameHint = "Nama file (opsional)"
+    customNameHint = "Nama file (opsional)",
+    speedLimiterLabel = "Batas Kecepatan",
+    autoCategorizeLabel = "Pisahkan Folder per Kategori",
+    lowBatteryPauseLabel = "Jeda Otomatis Baterai <15%",
+    schedulerLabel = "Jadwal Mulai Otomatis",
+    pauseAllBtn = "Jeda Semua",
+    resumeAllBtn = "Lanjut Semua",
+    retryFailedBtn = "Ulang Gagal",
+    refreshLinkBtn = "Ganti Link",
+    copyUrlBtn = "Salin URL",
+    downloadAllBtn = "Unduh Semua",
+    secSpeedEngine = "Kecepatan & Engine",
+    secStorageSchedule = "Penyimpanan & Jadwal",
+    secAppearance = "Tampilan & Tema OS",
+    secBrowserNet = "Browser & Jaringan",
+    secSystemUpdates = "Sistem, Izin & Update"
 )
 
 private val EnStrings = SdmStrings(
@@ -256,7 +286,22 @@ private val EnStrings = SdmStrings(
     checkUpdateBtn = "Check for Updates",
     windowSkinLabel = "Window Skin (OS Theme)",
     unlimitedLabel = "Unlimited",
-    customNameHint = "Custom file name (optional)"
+    customNameHint = "Custom file name (optional)",
+    speedLimiterLabel = "Speed Limiter",
+    autoCategorizeLabel = "Auto-Categorize Folders",
+    lowBatteryPauseLabel = "Auto-Pause Battery <15%",
+    schedulerLabel = "Download Scheduler",
+    pauseAllBtn = "Pause All",
+    resumeAllBtn = "Resume All",
+    retryFailedBtn = "Retry Failed",
+    refreshLinkBtn = "Refresh Link",
+    copyUrlBtn = "Copy URL",
+    downloadAllBtn = "Download All",
+    secSpeedEngine = "Speed & Engine",
+    secStorageSchedule = "Storage & Scheduler",
+    secAppearance = "Appearance & OS Skins",
+    secBrowserNet = "Browser & Network",
+    secSystemUpdates = "System, Permissions & Updates"
 )
 
 fun stringsFor(lang: AppLanguage): SdmStrings = when (lang) {

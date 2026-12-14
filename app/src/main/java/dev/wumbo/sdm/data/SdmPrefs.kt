@@ -70,7 +70,13 @@ data class SdmSettings(
     val cobaltEndpoint: String = "https://api.cobalt.tools/",
     val browserHomepage: String = "https://www.google.com",
     val dnsMode: DnsMode = DnsMode.SYSTEM,
-    val webDarkMode: Boolean = true
+    val webDarkMode: Boolean = true,
+    // IDM Pro lightweight controls
+    val speedLimitKbps: Int = 0, // 0 = Unlimited
+    val autoCategorize: Boolean = false,
+    val pauseOnLowBattery: Boolean = false,
+    val scheduleEnabled: Boolean = false,
+    val scheduleStartHour: Int = 0
 )
 
 object SdmPrefs {
@@ -114,7 +120,12 @@ object SdmPrefs {
             dnsMode = runCatching {
                 DnsMode.valueOf(prefs.getString("dns_mode", DnsMode.SYSTEM.name)!!)
             }.getOrDefault(DnsMode.SYSTEM),
-            webDarkMode = prefs.getBoolean("web_dark_mode", true)
+            webDarkMode = prefs.getBoolean("web_dark_mode", true),
+            speedLimitKbps = prefs.getInt("speed_limit_kbps", 0).coerceIn(0, 50_000),
+            autoCategorize = prefs.getBoolean("auto_categorize", false),
+            pauseOnLowBattery = prefs.getBoolean("pause_on_low_battery", false),
+            scheduleEnabled = prefs.getBoolean("schedule_enabled", false),
+            scheduleStartHour = prefs.getInt("schedule_start_hour", 0).coerceIn(0, 23)
         )
     }
 
@@ -138,6 +149,11 @@ object SdmPrefs {
             .putString("browser_homepage", next.browserHomepage)
             .putString("dns_mode", next.dnsMode.name)
             .putBoolean("web_dark_mode", next.webDarkMode)
+            .putInt("speed_limit_kbps", next.speedLimitKbps)
+            .putBoolean("auto_categorize", next.autoCategorize)
+            .putBoolean("pause_on_low_battery", next.pauseOnLowBattery)
+            .putBoolean("schedule_enabled", next.scheduleEnabled)
+            .putInt("schedule_start_hour", next.scheduleStartHour)
             .apply()
     }
 }
