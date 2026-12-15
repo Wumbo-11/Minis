@@ -1,0 +1,89 @@
+name: Emulator Test (Android 13)
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_url:
+        description: 'Direct file URL to test download inside Minis'
+        required: false
+        default: 'https://ash-speed.hetzner.com/100MB.bin'
+
+jobs:
+  emulator-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Enable KVM group perms
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Build Debug APK (x86_64 compatible, pure Hyper-IDM v4)
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Run Minis on Android 13 (API 33) Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            set -e
+            mkdir -p emu-report
+            TEST_URL="${{ inputs.test_url || 'https://ash-speed.hetzner.com/100MB.bin' }}"
+            echo "=== Installing Minis Debug APK ==="
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+
+            echo "=== Granting Overlay & Notification Permissions ==="
+            adb shell appops set dev.wumbo.sdm SYSTEM_ALERT_WINDOW allow
+            adb shell pm grant dev.wumbo.sdm android.permission.POST_NOTIFICATIONS || true
+
+            echo "=== Launching Minis Floating Overlay & Starting Test Download ==="
+            adb logcat -c
+            adb shell am start -n dev.wumbo.sdm/.capture.CaptureActivity \
+              -a android.intent.action.SEND -t text/plain \
+              --es android.intent.extra.TEXT "$TEST_URL"
+
+            sleep 2
+            adb exec-out screencap -p > emu-report/01-downloading-2s.png
+            sleep 4
+            adb exec-out screencap -p > emu-report/02-downloading-6s.png
+            sleep 6
+            adb exec-out screencap -p > emu-report/03-after-12s.png
+
+            echo "=== Checking Downloaded Files ==="
+            adb shell ls -lh /sdcard/Download/Minis/ /sdcard/Download/Minis/Other/ 2>&1 | tee emu-report/files.txt || true
+
+            echo "=== Capturing App Logcat & Crash Check ==="
+            adb logcat -d -v time | grep -E "dev\.wumbo\.sdm|AndroidRuntime|FATAL|IdmEngine|DownloadService" > emu-report/logcat.txt || true
+            tail -n 60 emu-report/logcat.txt
+
+            if grep -q "FATAL EXCEPTION" emu-report/logcat.txt; then
+              echo "CRASH DETECTED!"
+              exit 1
+            fi
+            echo "=== Android 13 Emulator Test PASSED ==="
+
+      - name: Upload Emulator Screenshots & Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-test-report
+          path: emu-report/
+          retention-days: 7
