@@ -210,6 +210,10 @@ class FloatingOverlayManager(private val ctx: Context) {
                 }
                 return super.dispatchKeyEvent(event)
             }
+        }.apply {
+            setViewTreeLifecycleOwner(mOwner)
+            setViewTreeSavedStateRegistryOwner(mOwner)
+            setViewTreeViewModelStoreOwner(mOwner)
         }
         val mView = ComposeView(hostCtx).apply {
             setViewTreeLifecycleOwner(mOwner)
