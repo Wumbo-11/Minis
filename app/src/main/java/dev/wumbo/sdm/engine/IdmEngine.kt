@@ -29,6 +29,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.RandomAccessFile
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.Socket
 import java.net.URLDecoder
@@ -87,14 +88,17 @@ object IdmEngine {
     }
 
     private val customDns = object : Dns {
+        private fun preferIpv4(list: List<InetAddress>): List<InetAddress> =
+            list.sortedBy { if (it is Inet4Address) 0 else 1 }
+
         override fun lookup(hostname: String): List<InetAddress> {
             val mode = SdmPrefs.settings.value.dnsMode
-            if (mode == DnsMode.SYSTEM) return Dns.SYSTEM.lookup(hostname)
+            if (mode == DnsMode.SYSTEM) return preferIpv4(Dns.SYSTEM.lookup(hostname))
             val dohUrl = when (mode) {
                 DnsMode.CLOUDFLARE -> "https://1.1.1.1/dns-query?name=$hostname&type=A"
                 DnsMode.GOOGLE -> "https://dns.google/resolve?name=$hostname&type=A"
                 DnsMode.ADGUARD -> "https://dns.adguard-dns.com/resolve?name=$hostname&type=A"
-                DnsMode.SYSTEM -> return Dns.SYSTEM.lookup(hostname)
+                DnsMode.SYSTEM -> return preferIpv4(Dns.SYSTEM.lookup(hostname))
             }
             val resolved = runCatching {
                 val req = Request.Builder()
@@ -116,7 +120,7 @@ object IdmEngine {
                     out
                 }
             }.getOrDefault(emptyList())
-            return resolved.ifEmpty { Dns.SYSTEM.lookup(hostname) }
+            return resolved.ifEmpty { preferIpv4(Dns.SYSTEM.lookup(hostname)) }
         }
     }
 
