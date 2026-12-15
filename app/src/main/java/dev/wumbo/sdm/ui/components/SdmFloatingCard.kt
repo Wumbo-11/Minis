@@ -539,28 +539,6 @@ fun SdmFloatingCard(
                     }
                 }
 
-                // macOS Live Speed Pill when downloading
-                if (skin == WindowSkin.MACOS) {
-                    val liveSpd = activeTasks.sumOf { it.speedBytesPerSec }
-                    if (liveSpd > 1024.0) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                            modifier = Modifier.padding(end = 4.dp)
-                        ) {
-                            Text(
-                                text = Formatters.formatSpeedExact(liveSpd),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-
                 // Hide + button in Win 11 header so the top-right stays clean with authentic Win 11 controls (─ □ ×)
                 if (skin != WindowSkin.WIN11) {
                     IconButton(
