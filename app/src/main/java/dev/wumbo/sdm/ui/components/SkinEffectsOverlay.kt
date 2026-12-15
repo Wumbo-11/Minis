@@ -6,7 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.withFrameMillis
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -29,18 +29,19 @@ private data class MatrixDrop(val colFrac: Float, val speed: Float, val phase: F
 fun SkinEffectsOverlay(
     skin: WindowSkin,
     overdrive: Boolean = false,
+    paused: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (skin != WindowSkin.RETRO_CRT && skin != WindowSkin.WIN7_AERO) return
 
     val elapsedState = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(skin) {
-        var startMs = -1L
+    val aeroPath = remember { Path() }
+    LaunchedEffect(skin, paused) {
+        if (paused) return@LaunchedEffect
+        val startMs = System.currentTimeMillis() - (elapsedState.floatValue * 1000f).toLong()
         while (true) {
-            withFrameMillis { ms ->
-                if (startMs < 0L) startMs = ms
-                elapsedState.floatValue = (ms - startMs) / 1000f
-            }
+            elapsedState.floatValue = (System.currentTimeMillis() - startMs) / 1000f
+            delay(75L) // ~13fps ultra-low GPU overhead
         }
     }
 
@@ -91,7 +92,7 @@ fun SkinEffectsOverlay(
                         }
 
                         // Subtle CRT scanlines
-                        val step = 3.dp.toPx()
+                        val step = 5.dp.toPx()
                         var sy = 0f
                         while (sy < h) {
                             drawLine(
@@ -134,15 +135,14 @@ fun SkinEffectsOverlay(
                             val p = cycle / 0.35f
                             val cx = (-0.3f + p * 1.6f) * w
                             val bandW = w * 0.22f
-                            val path = Path().apply {
-                                moveTo(cx, 0f)
-                                lineTo(cx + bandW, 0f)
-                                lineTo(cx + bandW - h * 0.35f, h)
-                                lineTo(cx - h * 0.35f, h)
-                                close()
-                            }
+                            aeroPath.reset()
+                            aeroPath.moveTo(cx, 0f)
+                            aeroPath.lineTo(cx + bandW, 0f)
+                            aeroPath.lineTo(cx + bandW - h * 0.35f, h)
+                            aeroPath.lineTo(cx - h * 0.35f, h)
+                            aeroPath.close()
                             drawPath(
-                                path = path,
+                                path = aeroPath,
                                 color = Color.White.copy(alpha = 0.08f)
                             )
                         }

@@ -3,13 +3,9 @@ package dev.wumbo.sdm.ui.components
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -38,20 +34,9 @@ fun ThemeBackgroundCanvas(
     val isDark = isSdmDarkTheme()
     val isAmoled = settings.themeMode == ThemeMode.AMOLED
 
-    val elapsedSecState = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
-        var startMs = -1L
-        while (true) {
-            withFrameMillis { ms ->
-                if (startMs < 0L) startMs = ms
-                elapsedSecState.floatValue = (ms - startMs) / 1000f
-            }
-        }
-    }
-
     val particles = remember {
         val rng = Random(42)
-        List(32) {
+        List(28) {
             ParticlePoint(
                 x = rng.nextFloat(),
                 y = rng.nextFloat() * 0.78f,
@@ -94,9 +79,9 @@ fun ThemeBackgroundCanvas(
                 }
 
                 onDrawBehind {
-                    val elapsedSec = elapsedSecState.floatValue
-                    val phase = elapsedSec * 0.62831855f
-                    val drift = elapsedSec * 0.15384616f
+                    // Static GPU-cached render (0% idle GPU redraw -> silky 60fps UI & WebView!)
+                    val phase = 0.85f
+                    val drift = 0.25f
                     val w = size.width
                     val h = size.height
                     drawRect(brush = bgBrush)

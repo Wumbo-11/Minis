@@ -303,8 +303,8 @@ fun SdmFloatingCard(
         color = cardSurfaceColor,
         contentColor = if (skin == WindowSkin.RETRO_CRT) Color(0xFF00FF66) else MaterialTheme.colorScheme.onSurface,
         border = cardBorder,
-        tonalElevation = 10.dp,
-        shadowElevation = if (isResizing) 0.dp else 14.dp
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Box(modifier = if (activeFullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
             if (hasCustomBg) {
@@ -313,10 +313,11 @@ fun SdmFloatingCard(
                     modifier = Modifier.matchParentSize()
                 )
             }
-            // Living OS Skin GPU Effects (Hacker Matrix Code Rain + Scanline Sweep / Win 7 Aero Shimmer)
+            // Living OS Skin GPU Effects (low-overhead 13fps, auto-paused during resize or active WebView)
             SkinEffectsOverlay(
                 skin = skin,
                 overdrive = matrixOverdrive,
+                paused = isResizing || pagerState.settledPage == 0,
                 modifier = Modifier.matchParentSize()
             )
             Column(

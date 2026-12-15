@@ -183,7 +183,8 @@ class FloatingOverlayManager(private val ctx: Context) {
             WindowManager.LayoutParams.WRAP_CONTENT,
             winType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -234,16 +235,20 @@ class FloatingOverlayManager(private val ctx: Context) {
                                 focusable && !minimized && isFullScreenMode ->
                                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                                        WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
                                 focusable && !minimized ->
-                                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                                        WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
                                 !minimized && isFullScreenMode ->
                                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                                        WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
                                 else ->
                                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                                        WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
                             }
                             val targetX = if (minimized) savedBubbleX else 0
                             val targetY = when {
