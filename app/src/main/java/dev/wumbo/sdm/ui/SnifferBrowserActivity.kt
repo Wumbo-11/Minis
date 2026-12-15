@@ -28,6 +28,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -39,14 +40,19 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Backspace
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
@@ -63,6 +69,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,11 +79,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
@@ -305,7 +318,8 @@ class BrowserController {
 data class BrowserTabItem(
     val id: Long,
     val url: String,
-    val title: String
+    val title: String,
+    val draftInput: String? = null
 )
 
 /**
@@ -358,6 +372,12 @@ object BrowserSessionStore {
         if (idx >= 0) {
             tabs[idx] = transform(tabs[idx])
         }
+    }
+
+    fun activeWebView(): WebView? {
+        val idx = activeTabIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+        val id = tabs.getOrNull(idx)?.id ?: return null
+        return webViews[id]
     }
 }
 
@@ -434,6 +454,8 @@ fun EmbeddedSnifferBrowser(
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current.density
     val s = rememberSdmStrings()
     val sdmSettings by SdmPrefs.settings.collectAsState()
     val radarItems by RadarStore.items.collectAsState()
@@ -446,11 +468,18 @@ fun EmbeddedSnifferBrowser(
     val activeTabIndex = BrowserSessionStore.activeTabIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
     val activeTab = tabs[activeTabIndex]
 
-    var urlInput by remember(activeTab.id) { mutableStateOf(activeTab.url) }
+    var urlInput by remember(activeTab.id) { mutableStateOf(activeTab.draftInput ?: activeTab.url) }
     var currentPageUrl by remember(activeTab.id) { mutableStateOf(activeTab.url) }
     var progress by remember { mutableIntStateOf(0) }
     var loadError by remember { mutableStateOf("") }
     var webViewRef by remember(activeTab.id) { mutableStateOf(BrowserSessionStore.webViews[activeTab.id]) }
+    var edgeSwipeLeftPx by remember { mutableFloatStateOf(0f) }
+    var edgeSwipeRightPx by remember { mutableFloatStateOf(0f) }
+
+    fun updateAddressInput(newText: String) {
+        urlInput = newText
+        BrowserSessionStore.updateTabById(activeTab.id) { it.copy(draftInput = newText) }
+    }
 
     val mobileUa = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
     val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
@@ -510,7 +539,7 @@ fun EmbeddedSnifferBrowser(
         loadError = ""
         urlInput = target
         currentPageUrl = target
-        BrowserSessionStore.updateTabById(activeTab.id) { it.copy(url = target) }
+        BrowserSessionStore.updateTabById(activeTab.id) { it.copy(url = target, draftInput = null) }
         activeWebView()?.loadUrl(target)
     }
 
@@ -544,9 +573,57 @@ fun EmbeddedSnifferBrowser(
 
                         OutlinedTextField(
                             value = urlInput,
-                            onValueChange = { urlInput = it },
+                            onValueChange = { updateAddressInput(it) },
                             placeholder = { Text(s.browserUrlHint, style = MaterialTheme.typography.labelSmall) },
                             singleLine = true,
+                            trailingIcon = if (urlInput.isNotEmpty()) {
+                                {
+                                    var swipeAccum by remember { mutableFloatStateOf(0f) }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                updateAddressInput("")
+                                            }
+                                            .pointerInput(Unit) {
+                                                detectHorizontalDragGestures(
+                                                    onDragStart = { swipeAccum = 0f },
+                                                    onDragEnd = { swipeAccum = 0f },
+                                                    onDragCancel = { swipeAccum = 0f },
+                                                    onHorizontalDrag = { change, dragAmount ->
+                                                        if (dragAmount < 0f) {
+                                                            change.consume()
+                                                            swipeAccum += -dragAmount
+                                                            // Gboard-style swipe-left from delete icon: fast segment/word delete or clear all
+                                                            if (swipeAccum > 68f * density) {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                updateAddressInput("")
+                                                                swipeAccum = 0f
+                                                            } else if (swipeAccum > 24f * density && urlInput.isNotEmpty()) {
+                                                                val trimmed = urlInput.trimEnd('/', ' ', '.', '-', '_')
+                                                                val cut = trimmed.lastIndexOfAny(charArrayOf('/', ' ', '.', '-', '_'))
+                                                                val next = if (cut > 0) trimmed.substring(0, cut) else ""
+                                                                updateAddressInput(next)
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                swipeAccum = 0f
+                                                            }
+                                                        }
+                                                    }
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Backspace,
+                                            contentDescription = "Clear or swipe left to delete",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            } else null,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { navigateTo(urlInput) }),
                             modifier = Modifier.weight(1f),
@@ -983,13 +1060,20 @@ fun EmbeddedSnifferBrowser(
 
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             if (url != null) {
+                                                val navigatedToNewPage = url != currentPageUrl
                                                 currentPageUrl = url
-                                                urlInput = url
                                                 val title = view?.title?.takeIf { it.isNotBlank() }
                                                     ?: runCatching { Uri.parse(url).host }.getOrNull()
                                                     ?: "Tab"
                                                 BrowserSessionStore.updateTabById(tabId) {
-                                                    it.copy(url = url, title = title)
+                                                    if (navigatedToNewPage) {
+                                                        it.copy(url = url, title = title, draftInput = null)
+                                                    } else {
+                                                        it.copy(url = url, title = title)
+                                                    }
+                                                }
+                                                if (navigatedToNewPage) {
+                                                    urlInput = url
                                                 }
                                             }
                                             view?.evaluateJavascript(AdBlockEngine.COSMETIC_JS, null)
@@ -1023,6 +1107,103 @@ fun EmbeddedSnifferBrowser(
                                     .height(2.5.dp)
                                     .align(Alignment.TopCenter)
                             )
+                        }
+
+                        // Chrome-style Left Edge Swipe -> Back
+                        val swipeThresholdPx = 56f * density
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .fillMaxHeight()
+                                .width(18.dp)
+                                .pointerInput(activeTab.id) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { edgeSwipeLeftPx = 0f },
+                                        onDragEnd = {
+                                            if (edgeSwipeLeftPx >= swipeThresholdPx && activeWebView()?.canGoBack() == true) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                activeWebView()?.goBack()
+                                            }
+                                            edgeSwipeLeftPx = 0f
+                                        },
+                                        onDragCancel = { edgeSwipeLeftPx = 0f },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            if (activeWebView()?.canGoBack() == true) {
+                                                change.consume()
+                                                edgeSwipeLeftPx = (edgeSwipeLeftPx + dragAmount).coerceIn(0f, swipeThresholdPx * 1.4f)
+                                            }
+                                        }
+                                    )
+                                }
+                        )
+                        if (edgeSwipeLeftPx > 8f) {
+                            val ready = edgeSwipeLeftPx >= swipeThresholdPx
+                            Surface(
+                                shape = CircleShape,
+                                color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                shadowElevation = 6.dp,
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .offset { IntOffset((edgeSwipeLeftPx * 0.45f).roundToInt(), 0) }
+                                    .size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Back",
+                                        tint = if (ready) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Chrome-style Right Edge Swipe -> Forward
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .width(18.dp)
+                                .pointerInput(activeTab.id) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { edgeSwipeRightPx = 0f },
+                                        onDragEnd = {
+                                            if (edgeSwipeRightPx >= swipeThresholdPx && activeWebView()?.canGoForward() == true) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                activeWebView()?.goForward()
+                                            }
+                                            edgeSwipeRightPx = 0f
+                                        },
+                                        onDragCancel = { edgeSwipeRightPx = 0f },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            if (activeWebView()?.canGoForward() == true) {
+                                                change.consume()
+                                                edgeSwipeRightPx = (edgeSwipeRightPx - dragAmount).coerceIn(0f, swipeThresholdPx * 1.4f)
+                                            }
+                                        }
+                                    )
+                                }
+                        )
+                        if (edgeSwipeRightPx > 8f) {
+                            val ready = edgeSwipeRightPx >= swipeThresholdPx
+                            Surface(
+                                shape = CircleShape,
+                                color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                shadowElevation = 6.dp,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .offset { IntOffset(-(edgeSwipeRightPx * 0.45f).roundToInt(), 0) }
+                                    .size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.ArrowForward,
+                                        contentDescription = "Forward",
+                                        tint = if (ready) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                         }
                     }

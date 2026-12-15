@@ -5,11 +5,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
 import android.provider.Settings
+import android.webkit.CookieManager
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -97,6 +99,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -109,6 +112,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.wumbo.sdm.BuildConfig
+import dev.wumbo.sdm.capture.AdBlockEngine
 import dev.wumbo.sdm.capture.LinkCatcher
 import dev.wumbo.sdm.capture.SdmAccessibilityService
 import dev.wumbo.sdm.data.AppLanguage
@@ -134,6 +138,7 @@ import dev.wumbo.sdm.ui.BrowserSessionStore
 import dev.wumbo.sdm.ui.CookieGrabberActivity
 import dev.wumbo.sdm.ui.EmbeddedSnifferBrowser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -165,6 +170,19 @@ fun SdmFloatingCard(
     val desiredTab by DownloadStore.selectedTabIndex.collectAsState()
 
     LaunchedEffect(Unit) {
+        // Silent idle pre-warm: keep frame #0 at 60fps, then warm AdBlock + Chromium WebView while idle
+        // so opening the Web tab for the first time never freezes the UI!
+        delay(450L)
+        withContext(Dispatchers.IO) {
+            runCatching { AdBlockEngine.shouldBlock("https://example.com/") }
+        }
+        runCatching {
+            Looper.myQueue().addIdleHandler {
+                runCatching { CookieManager.getInstance() }
+                false
+            }
+        }
+        delay(2000L)
         UpdateChecker.checkInBackground(ctx)
     }
     val pagerState = rememberPagerState(initialPage = desiredTab.coerceIn(0, 3), pageCount = { 4 })
@@ -216,24 +234,30 @@ fun SdmFloatingCard(
     }
 
     val opacity = settings.overlayOpacity.coerceIn(0.35f, 1.0f)
-    val targetPagerHeight = when (pagerState.settledPage) {
-        0 -> browserHeightDp.coerceIn(200f, maxBrowserHeightDp).dp
+    val targetPagerHeightFloat = when (pagerState.settledPage) {
+        0 -> browserHeightDp.coerceIn(200f, maxBrowserHeightDp)
         1 -> {
             val base = when {
                 activeTasks.size <= 1 -> 185f
                 activeTasks.size == 2 -> 300f
                 else -> 415f
             }
-            (base + otherTabsDeltaDp).coerceIn(150f, 520f).dp
+            (base + otherTabsDeltaDp).coerceIn(150f, 520f)
         }
-        else -> (245f + otherTabsDeltaDp).coerceIn(160f, 520f).dp
+        else -> (245f + otherTabsDeltaDp).coerceIn(160f, 520f)
     }
-    val animatedPagerHeight by animateDpAsState(
-        targetValue = targetPagerHeight,
-        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
-        label = "pagerHeight"
-    )
-    val effectivePagerHeight = if (isResizing) targetPagerHeight else animatedPagerHeight
+    val pagerHeightAnim = remember { Animatable(targetPagerHeightFloat) }
+    LaunchedEffect(targetPagerHeightFloat, isResizing) {
+        if (isResizing) {
+            pagerHeightAnim.snapTo(targetPagerHeightFloat)
+        } else {
+            pagerHeightAnim.animateTo(
+                targetValue = targetPagerHeightFloat,
+                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+    val effectivePagerHeight = (if (isResizing) targetPagerHeightFloat else pagerHeightAnim.value).dp
 
     val skin = settings.windowSkin
     val hasCustomBg = settings.backgroundStyle != BackgroundStyle.NONE && skin != WindowSkin.RETRO_CRT && skin != WindowSkin.WIN_XP
@@ -265,18 +289,22 @@ fun SdmFloatingCard(
         }
     }
 
+    val cardShape = remember(cardCorner) { RoundedCornerShape(cardCorner) }
     Surface(
         modifier = modifier
             .then(if (activeFullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
             .padding(horizontal = cardHPad)
             .alpha(if (skin == WindowSkin.WIN7_AERO && aeroPeek) 0.18f else 1f)
-            .clip(RoundedCornerShape(cardCorner)),
-        shape = RoundedCornerShape(cardCorner),
+            .graphicsLayer {
+                shape = cardShape
+                clip = true
+            },
+        shape = cardShape,
         color = cardSurfaceColor,
         contentColor = if (skin == WindowSkin.RETRO_CRT) Color(0xFF00FF66) else MaterialTheme.colorScheme.onSurface,
         border = cardBorder,
         tonalElevation = 10.dp,
-        shadowElevation = 18.dp
+        shadowElevation = if (isResizing) 0.dp else 14.dp
     ) {
         Box(modifier = if (activeFullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
             if (hasCustomBg) {
@@ -354,7 +382,7 @@ fun SdmFloatingCard(
                                         BrowserSessionStore.isBrowserFullScreen = !BrowserSessionStore.isBrowserFullScreen
                                     } else {
                                         browserMounted = true
-                                        scope.launch { pagerState.animateScrollToPage(0) }
+                                        scope.launch { pagerState.scrollToPage(0) }
                                     }
                                 }
                         )
@@ -398,14 +426,14 @@ fun SdmFloatingCard(
                                 showBrowserTools = !showBrowserTools
                             } else {
                                 browserMounted = true
-                                scope.launch { pagerState.animateScrollToPage(0) }
+                                scope.launch { pagerState.scrollToPage(0) }
                             }
                         },
                         onLongClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             browserMounted = true
                             if (pagerState.currentPage != 0) {
-                                scope.launch { pagerState.animateScrollToPage(0) }
+                                scope.launch { pagerState.scrollToPage(0) }
                                 showBrowserTools = true
                             } else {
                                 showBrowserTools = !showBrowserTools
@@ -485,7 +513,7 @@ fun SdmFloatingCard(
                                 else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
                             },
                             modifier = Modifier.clickable {
-                                scope.launch { pagerState.animateScrollToPage(pageIdx) }
+                                scope.launch { pagerState.scrollToPage(pageIdx) }
                             }
                         ) {
                             Text(
@@ -740,7 +768,7 @@ fun SdmFloatingCard(
                     ) {
                         val xpActions = listOf(
                             "+ New Download" to { showXpStartMenu = false; showAddBar = true },
-                            "Browser" to { showXpStartMenu = false; browserMounted = true; scope.launch { pagerState.animateScrollToPage(0) } },
+                            "Browser" to { showXpStartMenu = false; browserMounted = true; scope.launch { pagerState.scrollToPage(0) } },
                             (if (settings.wifiOnly) "Wi-Fi Only: ON" else "Wi-Fi Only: OFF") to {
                                 SdmPrefs.update { it.copy(wifiOnly = !it.wifiOnly) }
                             },
@@ -849,7 +877,7 @@ fun SdmFloatingCard(
                                     UpdateChecker.dismissBanner()
                                     if (upd.apkUrl.isNotBlank()) {
                                         DownloadService.enqueue(ctx, upd.apkUrl, showFloating = Settings.canDrawOverlays(ctx))
-                                        scope.launch { pagerState.animateScrollToPage(1) }
+                                        scope.launch { pagerState.scrollToPage(1) }
                                     } else {
                                         ctx.startActivity(
                                             Intent(Intent.ACTION_VIEW, Uri.parse(upd.releasePageUrl))
@@ -897,7 +925,7 @@ fun SdmFloatingCard(
                                 fileName = if (urls.size == 1 && idx == 0) customName else ""
                             )
                         }
-                        scope.launch { pagerState.animateScrollToPage(1) }
+                        scope.launch { pagerState.scrollToPage(1) }
                     }
                 )
             }
@@ -920,7 +948,7 @@ fun SdmFloatingCard(
                         EmbeddedSnifferBrowser(
                             controller = browserController,
                             onDownloadStarted = {
-                                scope.launch { pagerState.animateScrollToPage(1) }
+                                scope.launch { pagerState.scrollToPage(1) }
                             },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -977,8 +1005,11 @@ fun SdmFloatingCard(
                                 val deltaDp = dragAmount / density
                                 if (pagerState.settledPage == 0) {
                                     BrowserSessionStore.browserHeightDp = (BrowserSessionStore.browserHeightDp + deltaDp).coerceIn(200f, maxBrowserHeightDp)
-                                    val totalCardPx = ((BrowserSessionStore.browserHeightDp + 96f) * density).roundToInt()
-                                    onEnsureFitsHeight(totalCardPx)
+                                    // Only ask WindowManager to shift Y when expanding downward; avoids SurfaceFlinger flicker when shrinking upward!
+                                    if (deltaDp > 0f) {
+                                        val totalCardPx = ((BrowserSessionStore.browserHeightDp + 96f) * density).roundToInt()
+                                        onEnsureFitsHeight(totalCardPx)
+                                    }
                                 } else {
                                     BrowserSessionStore.otherTabsDeltaDp = (BrowserSessionStore.otherTabsDeltaDp + deltaDp).coerceIn(-120f, 260f)
                                 }

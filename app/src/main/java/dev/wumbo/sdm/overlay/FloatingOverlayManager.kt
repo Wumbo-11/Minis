@@ -10,7 +10,10 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -80,6 +83,7 @@ import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.DownloadTask
 import dev.wumbo.sdm.data.SdmPrefs
 import dev.wumbo.sdm.data.rememberSdmStrings
+import dev.wumbo.sdm.ui.BrowserSessionStore
 import dev.wumbo.sdm.ui.components.SdmFloatingCard
 import dev.wumbo.sdm.ui.components.rememberLiveTelemetry
 import dev.wumbo.sdm.ui.theme.SdmTheme
@@ -88,7 +92,7 @@ import kotlin.math.roundToInt
 class FloatingOverlayManager(private val ctx: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeWm: WindowManager = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private var mainView: ComposeView? = null
+    private var mainView: View? = null
     private var dismissView: ComposeView? = null
     private var mainOwner: OverlayLifecycleOwner? = null
     private var dismissOwner: OverlayLifecycleOwner? = null
@@ -191,6 +195,22 @@ class FloatingOverlayManager(private val ctx: Context) {
         }
         mainParams = mParams
 
+        val container = object : FrameLayout(hostCtx) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && DownloadStore.selectedTabIndex.value == 0) {
+                    val wv = BrowserSessionStore.activeWebView()
+                    val canWebBack = wv != null && wv.canGoBack()
+                    val inFull = BrowserSessionStore.isBrowserFullScreen
+                    if (canWebBack || inFull) {
+                        if (event.action == KeyEvent.ACTION_UP) {
+                            if (canWebBack) wv?.goBack() else BrowserSessionStore.isBrowserFullScreen = false
+                        }
+                        return true
+                    }
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }
         val mView = ComposeView(hostCtx).apply {
             setViewTreeLifecycleOwner(mOwner)
             setViewTreeSavedStateRegistryOwner(mOwner)
@@ -233,7 +253,7 @@ class FloatingOverlayManager(private val ctx: Context) {
                                 p.flags = targetFlags
                                 p.x = targetX
                                 p.y = targetY
-                                runCatching { activeWm.updateViewLayout(this, p) }
+                                runCatching { activeWm.updateViewLayout(container, p) }
                             }
                         },
                         onFullScreenChange = { full ->
@@ -254,7 +274,7 @@ class FloatingOverlayManager(private val ctx: Context) {
                                 p.height = targetH
                                 p.y = targetY
                                 p.flags = targetFlags
-                                runCatching { activeWm.updateViewLayout(this, p) }
+                                runCatching { activeWm.updateViewLayout(container, p) }
                             }
                         },
                         onEnsureFitsHeight = { desiredCardHeightPx ->
@@ -264,7 +284,7 @@ class FloatingOverlayManager(private val ctx: Context) {
                             if (p.y > maxTop) {
                                 p.y = maxTop
                                 savedCardY = maxTop
-                                runCatching { activeWm.updateViewLayout(this, p) }
+                                runCatching { activeWm.updateViewLayout(container, p) }
                             }
                         },
                         onDragStart = {
@@ -284,7 +304,7 @@ class FloatingOverlayManager(private val ctx: Context) {
                                 p.y = (p.y + dy.roundToInt()).coerceIn(0, (screenH - 120).coerceAtLeast(0))
                                 savedCardY = p.y
                             }
-                            runCatching { activeWm.updateViewLayout(this, p) }
+                            runCatching { activeWm.updateViewLayout(container, p) }
                             val approxScreenY = p.y + localY
                             isHoveringDismissState.value = approxScreenY > screenH * 0.78f
                         },
@@ -300,15 +320,22 @@ class FloatingOverlayManager(private val ctx: Context) {
                             val p = mainParams ?: return@FloatingOverlayRoot
                             p.x = 0
                             p.y = if (isFullScreenMode) 0 else savedCardY
-                            runCatching { activeWm.updateViewLayout(this, p) }
+                            runCatching { activeWm.updateViewLayout(container, p) }
                         }
                     )
                 }
             }
         }
-        val mAdded = runCatching { activeWm.addView(mView, mParams) }.isSuccess
+        container.addView(
+            mView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        val mAdded = runCatching { activeWm.addView(container, mParams) }.isSuccess
         if (mAdded) {
-            mainView = mView
+            mainView = container
             mainOwner = mOwner
         } else {
             mOwner.onDestroy()

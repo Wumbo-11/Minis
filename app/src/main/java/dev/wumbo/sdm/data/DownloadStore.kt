@@ -9,6 +9,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 object DownloadStore {
@@ -66,9 +68,14 @@ object DownloadStore {
         t.segments = segments
     }
 
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "minis-store-io").apply { isDaemon = true }
+    }
+    private val saveQueued = AtomicBoolean(false)
+
     fun init(ctx: Context) {
         appCtx = ctx.applicationContext
-        loadFromDisk()
+        ioExecutor.execute { loadFromDisk() }
     }
 
     fun showOverlay(taskId: Long? = null, minimized: Boolean = false) {
@@ -128,12 +135,21 @@ object DownloadStore {
 
     private fun storeFile(): File = File(appCtx.filesDir, "downloads.json")
 
-    @Synchronized
     private fun saveToDisk() {
+        if (!::appCtx.isInitialized) return
+        if (!saveQueued.compareAndSet(false, true)) return
+        ioExecutor.execute {
+            saveQueued.set(false)
+            writeTasksToDisk(_tasks.value)
+        }
+    }
+
+    @Synchronized
+    private fun writeTasksToDisk(snapshot: List<DownloadTask>) {
         if (!::appCtx.isInitialized) return
         runCatching {
             val arr = JSONArray()
-            for (t in _tasks.value) {
+            for (t in snapshot) {
                 val persistedState = if (
                     t.state == DownloadState.RUNNING ||
                     t.state == DownloadState.CONNECTING ||
@@ -210,7 +226,14 @@ object DownloadStore {
                     completedAt = o.optLong("completedAt", 0L)
                 )
             }
-            _tasks.value = list
+            _tasks.update { current ->
+                if (current.isEmpty()) {
+                    list
+                } else {
+                    val existingIds = current.mapTo(HashSet()) { it.id }
+                    current + list.filterNot { it.id in existingIds }
+                }
+            }
         }
     }
 }
