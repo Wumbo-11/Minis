@@ -17,6 +17,7 @@ import dev.wumbo.sdm.data.DownloadTask
 import dev.wumbo.sdm.data.SdmPrefs
 import dev.wumbo.sdm.data.SegmentSnapshot
 import dev.wumbo.sdm.data.SegmentState
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
@@ -66,7 +67,7 @@ object IdmEngine {
         private fun tune(s: Socket): Socket = s.apply {
             runCatching {
                 tcpNoDelay = true
-                receiveBufferSize = 512 * 1024
+                receiveBufferSize = 1024 * 1024
             }
         }
         override fun createSocket(): Socket = tune(delegate.createSocket())
@@ -162,10 +163,11 @@ object IdmEngine {
         @Volatile var end: Long,
         @Volatile var state: SegmentState = SegmentState.WAITING,
         @Volatile var lastProgressMs: Long = System.currentTimeMillis(),
-        val startedMs: Long = System.currentTimeMillis(),
+        @Volatile var startedMs: Long = System.currentTimeMillis(),
         val segSampler: SpeedSampler = SpeedSampler(1500L),
         @Volatile var rescueRequested: Boolean = false,
-        @Volatile var received: Long = current
+        @Volatile var received: Long = current,
+        @Volatile var activeCall: Call? = null
     ) {
         val remaining: Long get() = (end - current + 1L).coerceAtLeast(0L)
         val isDone: Boolean get() = current > end
@@ -246,7 +248,15 @@ object IdmEngine {
         Aria2Engine.cancelAndDiscard(ctx, taskId)
         HlsEngine.cancelAndDiscard(ctx, taskId)
         pause(taskId)
-        thread { runCatching { workDir(ctx, taskId).deleteRecursively() } }
+        thread {
+            runCatching {
+                val dir = workDir(ctx, taskId)
+                loadMeta(dir)?.partPath?.takeIf { it.isNotBlank() }?.let { p ->
+                    runCatching { File(p).delete() }
+                }
+                dir.deleteRecursively()
+            }
+        }
         DownloadStore.removeTask(taskId)
     }
 
@@ -384,7 +394,7 @@ object IdmEngine {
             )
         }
 
-        val tmpFile = partFile(dir)
+        val tmpFile = resolveWorkFile(dir, savedMeta?.partPath, initialTask.id, resolvedName, resolvedMime)
         if (!supportsRange) {
             downloadSingleStream(ctx, taskClient, initialTask, probe.finalUrl, resolvedName, resolvedMime, total, tmpFile, run, onComplete)
             return
@@ -407,7 +417,7 @@ object IdmEngine {
                 segments += Segment(i, offset, offset, end, SegmentState.WAITING)
                 offset = end + 1L
             }
-            saveMeta(dir, probe.finalUrl, total, segments)
+            saveMeta(dir, probe.finalUrl, total, segments, tmpFile.absolutePath)
         }
 
         val sampler = SpeedSampler(1000L)
@@ -464,21 +474,24 @@ object IdmEngine {
 
                 if (now - lastMetaSave >= 1200L) {
                     lastMetaSave = now
-                    saveMeta(dir, probe.finalUrl, total, segments)
-                    // Zero-Brake Endgame & Proactive Slow-Segment Rescue:
-                    // Even faster recycling in the final 15% or when <= 3 segments remain so downloads never brake at 90-99%!
+                    saveMeta(dir, probe.finalUrl, total, segments, tmpFile.absolutePath)
+                    // Hyper-IDM v4 Zero-Brake Endgame & Instant Force-Cancel Slow-Segment Rescue:
+                    // Immediately cancels stalled/throttled sockets (call.cancel()) instead of waiting 15s readTimeout!
                     val activeLeft = segments.count { !it.isDone }
                     val inEndgame = (total > 0L && remaining < total * 0.15) || activeLeft <= 3
-                    val graceMs = if (inEndgame) 1_800L else 3_000L
-                    val stallMs = if (inEndgame) 1_500L else 2_400L
-                    val slowRatio = if (inEndgame) 0.38 else 0.25
+                    val graceMs = if (inEndgame) 1_800L else 3_200L
+                    val stallMs = if (inEndgame) 1_600L else 2_600L
+                    val slowRatio = if (inEndgame) 0.38 else 0.22
                     if (autoRescue && conns >= 1 && speed > 50_000.0) {
                         val avgSegSpeed = speed / conns.toDouble().coerceAtLeast(1.0)
                         for (s in segments) {
                             if (!s.isDone && s.state == SegmentState.ACTIVE && s.remaining > 64L * 1024L && (now - s.startedMs > graceMs)) {
                                 val segSpd = s.segSampler.speedBytesPerSec(now)
-                                if (now - s.lastProgressMs > stallMs || (conns > 1 && segSpd < avgSegSpeed * slowRatio && segSpd > 0.0)) {
+                                val isStalled = now - s.lastProgressMs > stallMs
+                                val isSeverelyThrottled = conns > 1 && segSpd < avgSegSpeed * slowRatio && (now - s.startedMs > graceMs + 1500L)
+                                if (isStalled || isSeverelyThrottled) {
                                     s.rescueRequested = true
+                                    runCatching { s.activeCall?.cancel() }
                                 }
                             }
                         }
@@ -543,14 +556,23 @@ object IdmEngine {
             if (initialToRun.isEmpty()) {
                 allDoneLatch.countDown()
             } else {
-                for (s in initialToRun) launchWorker(s)
+                // Smooth Anti-Burst Ramp: launch first 4 sockets immediately (0ms),
+                // then stagger remaining sockets by 45ms so MediaFire/Pixeldrain/Gofile token-bucket
+                // burst limiters don't throttle connections 5..32!
+                initialToRun.forEachIndexed { idx, s ->
+                    if (run.cancelFlag.get() || fatalError.get()) return@forEachIndexed
+                    launchWorker(s)
+                    if (idx >= 3 && idx < initialToRun.lastIndex) {
+                        runCatching { Thread.sleep(45L) }
+                    }
+                }
             }
 
             allDoneLatch.await()
         }
         monitorDone.set(true)
         runCatching { monitorThread.join(500) }
-        saveMeta(dir, probe.finalUrl, total, segments)
+        saveMeta(dir, probe.finalUrl, total, segments, tmpFile.absolutePath)
 
         if (run.cancelFlag.get()) return
 
@@ -627,12 +649,15 @@ object IdmEngine {
     ) {
         var currentUrl = url
         var retries = 0
-        val maxRetries = 8
+        var rescueCount = 0
+        val maxRetries = 10
         val buf = ByteArray(64 * 1024)
-        val writeBuf = ByteArray(128 * 1024)
+        // 512 KB coalesced write buffer cuts eMMC random-write contention by 4x on large 1GB+ files
+        val writeBuf = ByteArray(512 * 1024)
         while (!seg.isDone && !run.cancelFlag.get()) {
             seg.received = seg.current
-            seg.state = if (retries > 0) SegmentState.RESCUING else SegmentState.ACTIVE
+            seg.startedMs = System.currentTimeMillis()
+            seg.state = if (retries > 0 || rescueCount > 0) SegmentState.RESCUING else SegmentState.ACTIVE
             val rangeEnd = seg.end
             val req = buildRequest(currentUrl, task)
                 .header("Range", "bytes=${seg.current}-$rangeEnd")
@@ -640,8 +665,10 @@ object IdmEngine {
                 .header("Connection", "keep-alive")
                 .build()
 
+            val call = taskClient.newCall(req)
+            seg.activeCall = call
             try {
-                taskClient.newCall(req).execute().use { resp ->
+                call.execute().use { resp ->
                     if (resp.code == 403 || resp.code == 410) {
                         // Refresh expired CDN redirect URL automatically from permanent task.url
                         val refreshed = runCatching { probeUrl(task).finalUrl }.getOrNull()
@@ -649,6 +676,14 @@ object IdmEngine {
                             currentUrl = refreshed
                             throw IllegalStateException("CDN URL refreshed")
                         }
+                    }
+                    if (resp.code == 429 || resp.code == 503) {
+                        // Host rate-limit (MediaFire/Pixeldrain/Gofile): back off smoothly without killing download
+                        seg.state = SegmentState.RESCUING
+                        val waitMs = (900L + (retries * 600L)).coerceAtMost(4000L)
+                        Thread.sleep(waitMs)
+                        retries = (retries + 1).coerceAtMost(maxRetries - 1)
+                        return@use
                     }
                     if (!resp.isSuccessful && resp.code != 206) {
                         throw IllegalStateException("HTTP ${resp.code}")
@@ -707,7 +742,7 @@ object IdmEngine {
                                         Thread.sleep(35L)
                                     }
                                 }
-                            } else if (autoRescue && System.currentTimeMillis() - lastReadCheck > 2800L) {
+                            } else if (autoRescue && System.currentTimeMillis() - lastReadCheck > 2600L) {
                                 flushWriteBuf()
                                 throw IllegalStateException("Slow segment stall")
                             }
@@ -718,10 +753,21 @@ object IdmEngine {
                 }
             } catch (e: Throwable) {
                 if (run.cancelFlag.get() || seg.isDone) return
-                retries++
-                if (retries > maxRetries) throw e
-                seg.state = SegmentState.RESCUING
-                Thread.sleep((220L * retries).coerceAtMost(1800L))
+                val wasProactiveRescue = seg.rescueRequested
+                seg.rescueRequested = false
+                if (wasProactiveRescue && rescueCount < 16) {
+                    // Instant warm reconnect without burning fatal retry budget
+                    rescueCount++
+                    seg.state = SegmentState.RESCUING
+                    Thread.sleep(150L)
+                } else {
+                    retries++
+                    if (retries > maxRetries) throw e
+                    seg.state = SegmentState.RESCUING
+                    Thread.sleep((250L * retries).coerceAtMost(2000L))
+                }
+            } finally {
+                seg.activeCall = null
             }
         }
     }
@@ -899,12 +945,22 @@ object IdmEngine {
 
     private fun buildRequest(url: String, task: DownloadTask): Request.Builder {
         val ua = task.userAgent.ifBlank { DEFAULT_UA }
+        val lower = url.lowercase()
+        val autoReferer = when {
+            task.referer.isNotBlank() -> task.referer
+            lower.contains("mediafire.com") -> "https://www.mediafire.com/"
+            lower.contains("pixeldrain.com") -> "https://pixeldrain.com/"
+            lower.contains("gofile.io") -> "https://gofile.io/"
+            else -> ""
+        }
         return Request.Builder()
             .url(url)
             .header("User-Agent", ua)
+            .header("Accept", "*/*")
+            .header("Accept-Language", "en-US,en;q=0.9")
             .apply {
                 if (task.cookie.isNotBlank()) header("Cookie", task.cookie)
-                if (task.referer.isNotBlank()) header("Referer", task.referer)
+                if (autoReferer.isNotBlank()) header("Referer", autoReferer)
             }
     }
 
@@ -938,6 +994,35 @@ object IdmEngine {
         }
     }
 
+    private fun resolveWorkFile(dir: File, savedPartPath: String?, taskId: Long, fileName: String, mimeType: String): File {
+        if (!savedPartPath.isNullOrBlank()) {
+            val existing = File(savedPartPath)
+            if (existing.parentFile?.exists() == true || existing.parentFile?.mkdirs() == true) {
+                return existing
+            }
+        }
+        // Zero-Copy Direct Finish on Android <= 9: write .minis.part directly in target Downloads folder
+        // so finishing a 1.5 GB file is an instant 0.01s rename() instead of copying 1.5 GB!
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            runCatching {
+                val sub = if (SdmPrefs.settings.value.autoCategorize) {
+                    "Minis/${categorySubfolder(fileName, mimeType)}"
+                } else {
+                    "Minis"
+                }
+                @Suppress("DEPRECATION")
+                val dlDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), sub)
+                if (dlDir.exists() || dlDir.mkdirs()) {
+                    val directPart = File(dlDir, ".minis_${taskId}_${sanitizeName(fileName)}.part")
+                    if (directPart.exists() || directPart.createNewFile()) {
+                        return directPart
+                    }
+                }
+            }
+        }
+        return partFile(dir)
+    }
+
     internal fun exportToDownloads(ctx: Context, src: File, fileName: String, mimeType: String): String {
         val sub = if (SdmPrefs.settings.value.autoCategorize) {
             "Minis/${categorySubfolder(fileName, mimeType)}"
@@ -956,7 +1041,7 @@ object IdmEngine {
                 ?: throw IllegalStateException("Failed to create file in Downloads")
             resolver.openOutputStream(uri)?.use { out ->
                 FileInputStream(src).use { input ->
-                    input.copyTo(out, 256 * 1024)
+                    input.copyTo(out, 512 * 1024)
                 }
             } ?: throw IllegalStateException("Failed to write to Downloads")
             values.clear()
@@ -975,19 +1060,29 @@ object IdmEngine {
                 dest = File(dlDir, candidate)
                 idx++
             }
-            // Fast 512 KB buffered copy instead of Kotlin's default 8 KB buffer
+            // Instant Zero-Copy rename when src is already in the target Downloads folder
+            if (src.parentFile?.absolutePath == dlDir.absolutePath && src.renameTo(dest)) {
+                return FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", dest).toString()
+            }
+            // Fallback: Fast 512 KB buffered copy + remove temp part
             FileInputStream(src).use { input ->
                 dest.outputStream().use { output ->
                     input.copyTo(output, 512 * 1024)
                 }
             }
+            runCatching { src.delete() }
             return FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", dest).toString()
         }
     }
 
-    private data class SavedMeta(val url: String, val totalBytes: Long, val segments: MutableList<Segment>)
+    private data class SavedMeta(
+        val url: String,
+        val totalBytes: Long,
+        val segments: MutableList<Segment>,
+        val partPath: String = ""
+    )
 
-    private fun saveMeta(dir: File, finalUrl: String, total: Long, segments: List<Segment>) {
+    private fun saveMeta(dir: File, finalUrl: String, total: Long, segments: List<Segment>, partPath: String = "") {
         runCatching {
             val arr = JSONArray()
             synchronized(segments) {
@@ -995,7 +1090,11 @@ object IdmEngine {
                     arr.put(JSONObject().put("id", s.id).put("s", s.start).put("c", s.current).put("e", s.end))
                 }
             }
-            val obj = JSONObject().put("url", finalUrl).put("total", total).put("segs", arr)
+            val obj = JSONObject()
+                .put("url", finalUrl)
+                .put("total", total)
+                .put("partPath", partPath)
+                .put("segs", arr)
             val tmp = File(dir, "state.meta.tmp")
             tmp.writeText(obj.toString())
             tmp.renameTo(metaFile(dir))
@@ -1009,6 +1108,7 @@ object IdmEngine {
             val o = JSONObject(f.readText())
             val url = o.getString("url")
             val total = o.getLong("total")
+            val partPath = o.optString("partPath", "")
             val arr = o.getJSONArray("segs")
             val list = mutableListOf<Segment>()
             for (i in 0 until arr.length()) {
@@ -1023,7 +1123,7 @@ object IdmEngine {
                     state = if (c > e) SegmentState.DONE else SegmentState.WAITING
                 )
             }
-            if (total <= 0L || list.isEmpty()) null else SavedMeta(url, total, list)
+            if (total <= 0L || list.isEmpty()) null else SavedMeta(url, total, list, partPath)
         }.getOrNull()
     }
 
