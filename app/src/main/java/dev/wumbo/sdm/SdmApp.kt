@@ -3,16 +3,24 @@ package dev.wumbo.sdm
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.res.Configuration
 import android.os.Build
 import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.SdmPrefs
+import dev.wumbo.sdm.ui.theme.SystemThemeTracker
 
 class SdmApp : Application() {
     override fun onCreate() {
         super.onCreate()
         SdmPrefs.init(this)
         DownloadStore.init(this)
+        SystemThemeTracker.sync(resources.configuration)
         createNotificationChannels()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        SystemThemeTracker.sync(newConfig)
     }
 
     private fun createNotificationChannels() {
@@ -21,10 +29,12 @@ class SdmApp : Application() {
             val downloadChannel = NotificationChannel(
                 CHANNEL_DOWNLOADS,
                 "Active Downloads",
-                NotificationManager.IMPORTANCE_MIN
+                NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Shows Minis background download progress"
+                description = "Shows Minis background download progress & quick controls"
                 setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
             }
             val doneChannel = NotificationChannel(
                 CHANNEL_COMPLETED,

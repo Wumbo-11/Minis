@@ -6,7 +6,7 @@ on:
       test_url:
         description: 'Direct file URL to test download inside Minis'
         required: false
-        default: 'https://ash-speed.hetzner.com/100MB.bin'
+        default: 'https://github.com/Wumbo-11/Minis/releases/download/v1.0.3/Minis-v1.0.3-arm64-release.apk'
 
 jobs:
   emulator-test:
@@ -43,7 +43,7 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
-          script: bash .github/scripts/emu_test.sh "${{ inputs.test_url || 'https://ash-speed.hetzner.com/100MB.bin' }}"
+          script: bash .github/scripts/emu_test.sh "${{ inputs.test_url || 'https://github.com/Wumbo-11/Minis/releases/download/v1.0.3/Minis-v1.0.3-arm64-release.apk' }}"
 
       - name: Upload Emulator Screenshots & Logs
         if: always()

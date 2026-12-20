@@ -22,16 +22,17 @@ class SdmOpenTileService : TileService() {
     @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
-        // Trigger overlay immediately so it appears without waiting for Activity startup
-        if (Settings.canDrawOverlays(this) || SdmAccessibilityService.isRunning) {
+        // On Android 11 and below, we can directly summon the overlay service without opening MainActivity
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            (Settings.canDrawOverlays(this) || SdmAccessibilityService.isRunning)
+        ) {
             DownloadService.showOverlay(this)
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                @Suppress("DEPRECATION")
-                sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
-                return
-            }
+            @Suppress("DEPRECATION")
+            sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
+            return
         }
 
+        // On Android 12+ (API 31+), launch MainActivity cleanly so FGS startup is always foreground-exempt
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         }

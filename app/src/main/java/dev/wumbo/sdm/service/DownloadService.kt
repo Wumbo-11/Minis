@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkRequest
@@ -19,6 +20,7 @@ import java.util.Calendar
 import androidx.core.app.NotificationCompat
 import dev.wumbo.sdm.R
 import dev.wumbo.sdm.SdmApp
+import dev.wumbo.sdm.capture.MediaExtractor
 import dev.wumbo.sdm.data.DownloadState
 import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.DownloadTask
@@ -27,6 +29,7 @@ import dev.wumbo.sdm.data.SdmPrefs
 import dev.wumbo.sdm.engine.IdmEngine
 import dev.wumbo.sdm.overlay.FloatingOverlayManager
 import dev.wumbo.sdm.ui.MainActivity
+import dev.wumbo.sdm.ui.theme.SystemThemeTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,9 +45,12 @@ class DownloadService : Service() {
     private var tickerJob: Job? = null
     private var schedulerJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastStartId: Int = -1
 
     override fun onCreate() {
         super.onCreate()
+        SystemThemeTracker.sync(resources.configuration)
         overlayManager = FloatingOverlayManager(this)
         startForegroundSafe(buildNotification(emptyList()))
         registerAutoReconnect()
@@ -56,7 +62,7 @@ class DownloadService : Service() {
             }
         }
 
-        // Periodic notification update + auto-stop when idle & overlay hidden
+        // Periodic notification update + race-free auto-stop when idle & overlay hidden
         tickerJob = scope.launch {
             combine(DownloadStore.tasks, DownloadStore.overlayVisible) { tasks, overlay ->
                 tasks to overlay
@@ -75,15 +81,26 @@ class DownloadService : Service() {
                             it.state == DownloadState.CONNECTING ||
                             it.state == DownloadState.QUEUED
                     }
-                    if (!stillRunning && !DownloadStore.overlayVisible.value) {
-                        stopSelf()
+                    if (!stillRunning && !DownloadStore.overlayVisible.value && lastStartId != -1) {
+                        stopSelfResult(lastStartId)
                     }
                 }
             }
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        SystemThemeTracker.sync(newConfig)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        pauseAll()
+        stopSelfResult(startId)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         // Always satisfy startForegroundService() contract on every onStartCommand
         val activeNow = DownloadStore.tasks.value.filter {
             it.state == DownloadState.RUNNING ||
@@ -109,6 +126,24 @@ class DownloadService : Service() {
                         DownloadStore.showOverlay(task.id, minimized = false)
                     }
                     startOrQueue(task.id)
+                }
+            }
+            ACTION_EXTRACT_AND_ENQUEUE -> {
+                val pageUrl = intent.getStringExtra(EXTRA_URL).orEmpty()
+                DownloadStore.showOverlay(null, minimized = false)
+                if (pageUrl.isNotBlank()) {
+                    scope.launch(Dispatchers.IO) {
+                        val resolved = MediaExtractor.resolveToRadar(pageUrl)
+                        if (resolved.size == 1) {
+                            val item = resolved.first()
+                            launch(Dispatchers.Main.immediate) {
+                                val name = Uri.parse(item.url).lastPathSegment?.takeIf { it.isNotBlank() } ?: item.title
+                                val task = DownloadStore.createTask(item.url, name, item.cookie, item.referer, item.userAgent)
+                                DownloadStore.showOverlay(task.id, minimized = false)
+                                startOrQueue(task.id)
+                            }
+                        }
+                    }
                 }
             }
             ACTION_PAUSE -> {
@@ -191,7 +226,7 @@ class DownloadService : Service() {
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(openIntent)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(running.isNotEmpty())
             .addAction(R.drawable.ic_sdm_tile, "Show Floating", showOverlayIntent)
             .build()
@@ -340,6 +375,7 @@ class DownloadService : Service() {
         const val ACTION_CANCEL = "dev.wumbo.sdm.CANCEL"
         const val ACTION_SHOW_OVERLAY = "dev.wumbo.sdm.SHOW_OVERLAY"
         const val ACTION_UPDATE_COOKIE = "dev.wumbo.sdm.UPDATE_COOKIE"
+        const val ACTION_EXTRACT_AND_ENQUEUE = "dev.wumbo.sdm.EXTRACT_AND_ENQUEUE"
 
         const val EXTRA_URL = "url"
         const val EXTRA_COOKIE = "cookie"
@@ -414,6 +450,13 @@ class DownloadService : Service() {
             })
         }
 
+        fun extractAndMaybeEnqueue(ctx: Context, pageUrl: String) {
+            startServiceCompat(ctx, Intent(ctx, DownloadService::class.java).apply {
+                action = ACTION_EXTRACT_AND_ENQUEUE
+                putExtra(EXTRA_URL, pageUrl)
+            })
+        }
+
         fun updateCookieAndRetry(ctx: Context, taskId: Long, cookie: String, ua: String) {
             startServiceCompat(ctx, Intent(ctx, DownloadService::class.java).apply {
                 action = ACTION_UPDATE_COOKIE
@@ -425,9 +468,10 @@ class DownloadService : Service() {
 
         private fun startServiceCompat(ctx: Context, intent: Intent) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.startForegroundService(intent)
+                runCatching { ctx.startForegroundService(intent) }
+                    .onFailure { runCatching { ctx.startService(intent) } }
             } else {
-                ctx.startService(intent)
+                runCatching { ctx.startService(intent) }
             }
         }
     }

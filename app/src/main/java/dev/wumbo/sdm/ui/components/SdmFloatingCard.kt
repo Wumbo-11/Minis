@@ -72,6 +72,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -81,7 +82,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -260,7 +264,10 @@ fun SdmFloatingCard(
     val effectivePagerHeight = (if (isResizing) targetPagerHeightFloat else pagerHeightAnim.value).dp
 
     val skin = settings.windowSkin
-    val hasCustomBg = settings.backgroundStyle != BackgroundStyle.NONE && skin != WindowSkin.RETRO_CRT && skin != WindowSkin.WIN_XP
+    val hasCustomBg = settings.backgroundStyle != BackgroundStyle.NONE &&
+        skin != WindowSkin.RETRO_CRT &&
+        skin != WindowSkin.WIN_XP &&
+        skin != WindowSkin.WIN7_AERO
     val cardCorner = when {
         activeFullScreen -> 0.dp
         skin == WindowSkin.RETRO_CRT -> 0.dp
@@ -274,19 +281,15 @@ fun SdmFloatingCard(
     val cardBorder = when (skin) {
         WindowSkin.RETRO_CRT -> BorderStroke(1.5.dp, Color(0xFF00FF66))
         WindowSkin.WIN_XP -> BorderStroke(2.dp, Color(0xFF0054E3))
-        WindowSkin.WIN7_AERO -> BorderStroke(1.5.dp, Color(0xFF7DD3FC).copy(alpha = 0.72f))
-        WindowSkin.MACOS -> BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
-        WindowSkin.WIN11 -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f))
+        WindowSkin.WIN7_AERO -> BorderStroke(1.5.dp, Color(0xFF7DD3FC).copy(alpha = 0.78f))
+        WindowSkin.MACOS -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+        WindowSkin.WIN11 -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f))
         WindowSkin.MODERN -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     }
     val cardSurfaceColor = when (skin) {
-        WindowSkin.RETRO_CRT -> Color(0xFF030A05).copy(alpha = opacity.coerceAtLeast(0.88f))
-        WindowSkin.WIN7_AERO -> Color(0xFF0C1E33).copy(alpha = (opacity * 0.80f).coerceIn(0.45f, 0.92f))
-        else -> if (hasCustomBg) {
-            MaterialTheme.colorScheme.surface.copy(alpha = (opacity * 0.72f).coerceIn(0.25f, 0.95f))
-        } else {
-            MaterialTheme.colorScheme.surface.copy(alpha = opacity)
-        }
+        WindowSkin.RETRO_CRT -> Color(0xFF030D06).copy(alpha = opacity.coerceAtLeast(0.90f))
+        WindowSkin.WIN7_AERO -> Color(0xFF0D2136).copy(alpha = (opacity * 0.88f).coerceIn(0.65f, 0.95f))
+        else -> MaterialTheme.colorScheme.surface.copy(alpha = opacity)
     }
 
     val cardShape = remember(cardCorner) { RoundedCornerShape(cardCorner) }
@@ -301,7 +304,7 @@ fun SdmFloatingCard(
             },
         shape = cardShape,
         color = cardSurfaceColor,
-        contentColor = if (skin == WindowSkin.RETRO_CRT) Color(0xFF00FF66) else MaterialTheme.colorScheme.onSurface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = cardBorder,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp
@@ -310,7 +313,9 @@ fun SdmFloatingCard(
             if (hasCustomBg) {
                 ThemeBackgroundCanvas(
                     style = settings.backgroundStyle,
-                    modifier = Modifier.matchParentSize()
+                    modifier = Modifier
+                        .matchParentSize()
+                        .alpha(opacity)
                 )
             }
             // Living OS Skin GPU Effects (low-overhead 13fps, auto-paused during resize or active WebView)
@@ -324,10 +329,10 @@ fun SdmFloatingCard(
                 modifier = Modifier
                     .then(if (activeFullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
                     .then(
-                        if (hasCustomBg) Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = (opacity * 0.72f).coerceIn(0.25f, 0.95f)))
+                        if (hasCustomBg) Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.24f))
                         else Modifier
                     )
-                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
             ) {
             // Classic Windows XP / Retro CRT / macOS top chrome bar accent
             val headerRowModifier = when (skin) {
@@ -339,11 +344,11 @@ fun SdmFloatingCard(
                             colors = listOf(Color(0xFF0A246A), Color(0xFF245EDC), Color(0xFF1D4ED8))
                         )
                     )
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .padding(horizontal = 5.dp, vertical = 4.dp)
                 WindowSkin.RETRO_CRT -> Modifier
                     .fillMaxWidth()
                     .background(Color(0xFF06210E))
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .padding(horizontal = 5.dp, vertical = 4.dp)
                 else -> Modifier.fillMaxWidth()
             }
 
@@ -355,15 +360,16 @@ fun SdmFloatingCard(
                 // macOS Traffic-Light Window Controls on the Left
                 if (skin == WindowSkin.MACOS && showOverlayControls) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(end = 6.dp)
+                        modifier = Modifier.padding(end = 5.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(11.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFFFF5F56))
+                                .semantics { contentDescription = "Close" }
                                 .clickable { onClose() }
                         )
                         Box(
@@ -371,6 +377,7 @@ fun SdmFloatingCard(
                                 .size(11.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFFFFBD2E))
+                                .semantics { contentDescription = "Minimize" }
                                 .clickable { onMinimize() }
                         )
                         Box(
@@ -443,7 +450,7 @@ fun SdmFloatingCard(
                     )
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -456,11 +463,11 @@ fun SdmFloatingCard(
                                 sdmSelected -> MaterialTheme.colorScheme.onPrimary
                                 else -> MaterialTheme.colorScheme.primary
                             },
-                            modifier = Modifier.size(13.dp)
+                            modifier = Modifier.size(12.dp)
                         )
                         Text(
                             text = if (radarItems.isNotEmpty()) "Minis ${radarItems.size}" else "Minis",
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontFamily = if (skin == WindowSkin.RETRO_CRT) FontFamily.Monospace else FontFamily.Default,
                             fontWeight = FontWeight.ExtraBold,
                             color = when {
@@ -475,7 +482,7 @@ fun SdmFloatingCard(
                     }
                 }
 
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(3.dp))
 
                 val tabNames = listOf(s.tabDownloads, s.tabCompleted, s.tabSettings)
                 Row(
@@ -493,7 +500,7 @@ fun SdmFloatingCard(
                                 }
                             )
                         },
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     tabNames.forEachIndexed { idx, label ->
@@ -511,7 +518,7 @@ fun SdmFloatingCard(
                                 skin == WindowSkin.RETRO_CRT -> if (selected) Color(0xFF00FF66) else Color.Transparent
                                 skin == WindowSkin.WIN_XP -> if (selected) Color.White else Color.White.copy(alpha = 0.16f)
                                 selected -> MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
                             },
                             modifier = Modifier.clickable {
                                 scope.launch { pagerState.scrollToPage(pageIdx) }
@@ -519,17 +526,17 @@ fun SdmFloatingCard(
                         ) {
                             Text(
                                 text = label,
-                                fontSize = if (skin == WindowSkin.RETRO_CRT) 10.sp else 11.sp,
+                                fontSize = 10.sp,
                                 fontFamily = if (skin == WindowSkin.RETRO_CRT) FontFamily.Monospace else FontFamily.Default,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = when {
                                     skin == WindowSkin.RETRO_CRT -> if (selected) Color.Black else Color(0xFF00FF66)
                                     skin == WindowSkin.WIN_XP -> if (selected) Color(0xFF0A246A) else Color.White
                                     selected -> MaterialTheme.colorScheme.onPrimary
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> MaterialTheme.colorScheme.onSurface
                                 },
                                 modifier = Modifier.padding(
-                                    horizontal = if (skin == WindowSkin.RETRO_CRT || skin == WindowSkin.WIN_XP) 5.dp else 7.dp,
+                                    horizontal = if (skin == WindowSkin.RETRO_CRT || skin == WindowSkin.WIN_XP) 4.dp else 5.dp,
                                     vertical = 4.dp
                                 ),
                                 maxLines = 1,
@@ -543,7 +550,7 @@ fun SdmFloatingCard(
                 if (skin != WindowSkin.WIN11) {
                     IconButton(
                         onClick = { showAddBar = !showAddBar },
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(23.dp)
                     ) {
                         Icon(
                             if (showAddBar) Icons.Rounded.Close else Icons.Rounded.Add,
@@ -553,7 +560,7 @@ fun SdmFloatingCard(
                                 WindowSkin.WIN_XP -> Color.White
                                 else -> MaterialTheme.colorScheme.primary
                             },
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -942,7 +949,7 @@ fun SdmFloatingCard(
                         onShowAdd = { showAddBar = true },
                         onRequestFocusable = onRequestFocusable
                     )
-                    2 -> CompletedFilesList(completedTasks = completedTasks, ctx = ctx, s = s)
+                    2 -> CompletedFilesList(completedTasks = completedTasks, ctx = ctx, s = s, skin = skin)
                     3 -> CompactSettingsList(ctx = ctx, s = s, onRequestFocusable = onRequestFocusable)
                 }
             }
@@ -1206,10 +1213,10 @@ private fun DownloadItemCard(
     var refreshUrlDraft by remember(task.id) { mutableStateOf("") }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        shape = RoundedCornerShape(if (skin == WindowSkin.RETRO_CRT) 2.dp else 18.dp),
+        color = minisCardSurfaceColor(skin),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        border = minisCardBorder(skin),
         modifier = Modifier.clickable { showDetails = !showDetails }
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
@@ -1422,7 +1429,12 @@ private fun DownloadItemCard(
 }
 
 @Composable
-private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context, s: SdmStrings) {
+private fun CompletedFilesList(
+    completedTasks: List<DownloadTask>,
+    ctx: Context,
+    s: SdmStrings,
+    skin: WindowSkin = WindowSkin.MODERN
+) {
     val scope = rememberCoroutineScope()
     var filterIdx by remember { mutableStateOf(0) }
     val filters = listOf(s.filterAll, s.filterVideo, s.filterApk, s.filterArchive, s.filterDocs)
@@ -1448,19 +1460,19 @@ private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context,
             verticalAlignment = Alignment.CenterVertically
         ) {
             filters.forEachIndexed { idx, f ->
-                FilterChip(
+                MinisChip(
                     selected = filterIdx == idx,
-                    onClick = { filterIdx = idx },
-                    label = { Text(f, style = MaterialTheme.typography.labelSmall) }
+                    label = f,
+                    skin = skin,
+                    onClick = { filterIdx = idx }
                 )
             }
             if (completedTasks.isNotEmpty()) {
-                FilterChip(
+                MinisChip(
                     selected = false,
-                    onClick = {
-                        completedTasks.forEach { DownloadStore.removeTask(it.id) }
-                    },
-                    label = { Text(s.clearBtn, style = MaterialTheme.typography.labelSmall) }
+                    label = s.clearBtn,
+                    skin = skin,
+                    onClick = { completedTasks.forEach { DownloadStore.removeTask(it.id) } }
                 )
             }
         }
@@ -1489,9 +1501,9 @@ private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context,
                     var computingHash by remember(task.id) { mutableStateOf(false) }
 
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(if (skin == WindowSkin.RETRO_CRT) 2.dp else 16.dp),
+                        color = minisCardSurfaceColor(skin),
+                        border = minisCardBorder(skin),
                         modifier = Modifier.clickable { expanded = !expanded }
                     ) {
                         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -1612,18 +1624,95 @@ private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context,
 }
 
 @Composable
+private fun minisCardSurfaceColor(skin: WindowSkin): Color = when (skin) {
+    WindowSkin.RETRO_CRT -> Color(0xFF06160B).copy(alpha = 0.92f)
+    WindowSkin.WIN7_AERO -> Color(0xFF102A44).copy(alpha = 0.88f)
+    WindowSkin.WIN_XP -> Color(0xFFF7F5EB)
+    else -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f)
+}
+
+@Composable
+private fun minisCardBorder(skin: WindowSkin): BorderStroke = when (skin) {
+    WindowSkin.RETRO_CRT -> BorderStroke(1.dp, Color(0xFF16A34A).copy(alpha = 0.78f))
+    WindowSkin.WIN7_AERO -> BorderStroke(1.dp, Color(0xFF7DD3FC).copy(alpha = 0.45f))
+    WindowSkin.WIN_XP -> BorderStroke(1.dp, Color(0xFF7F9DB9))
+    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+}
+
+@Composable
+private fun MinisChip(
+    selected: Boolean,
+    label: String,
+    skin: WindowSkin,
+    onClick: () -> Unit
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        shape = RoundedCornerShape(
+            when (skin) {
+                WindowSkin.RETRO_CRT -> 2.dp
+                WindowSkin.WIN_XP, WindowSkin.WIN11 -> 8.dp
+                else -> 12.dp
+            }
+        ),
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            labelColor = MaterialTheme.colorScheme.onSurface,
+            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+            selectedBorderColor = MaterialTheme.colorScheme.secondaryContainer
+        ),
+        label = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = if (skin == WindowSkin.RETRO_CRT) FontFamily.Monospace else FontFamily.Default,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    )
+}
+
+@Composable
+private fun MinisSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+            checkedTrackColor = MaterialTheme.colorScheme.primary,
+            uncheckedThumbColor = MaterialTheme.colorScheme.outline,
+            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            uncheckedBorderColor = MaterialTheme.colorScheme.outline
+        )
+    )
+}
+
+@Composable
 private fun SettingsAccordionCard(
     icon: ImageVector,
     title: String,
     summary: String,
+    skin: WindowSkin,
     expanded: Boolean,
     onToggle: () -> Unit,
     content: @Composable () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        shape = RoundedCornerShape(if (skin == WindowSkin.RETRO_CRT) 2.dp else 16.dp),
+        color = minisCardSurfaceColor(skin),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = minisCardBorder(skin)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -1635,8 +1724,8 @@ private fun SettingsAccordionCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(if (skin == WindowSkin.RETRO_CRT) 2.dp else 10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
                     modifier = Modifier.size(30.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -1653,6 +1742,7 @@ private fun SettingsAccordionCard(
                         text = title,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1688,8 +1778,16 @@ private fun SettingsAccordionCard(
 @Composable
 private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable: (Boolean) -> Unit = {}) {
     val settings by SdmPrefs.settings.collectAsState()
-    val hasOverlay = Settings.canDrawOverlays(ctx)
-    val hasAccessibility = SdmAccessibilityService.isRunning
+    val skin = settings.windowSkin
+    var hasOverlay by remember { mutableStateOf(Settings.canDrawOverlays(ctx)) }
+    var hasAccessibility by remember { mutableStateOf(SdmAccessibilityService.isRunning) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            hasOverlay = Settings.canDrawOverlays(ctx)
+            hasAccessibility = SdmAccessibilityService.isRunning
+            delay(900L)
+        }
+    }
     var homepageDraft by remember(settings.browserHomepage) { mutableStateOf(settings.browserHomepage) }
     var threadsDraft by remember(settings.threads) { mutableFloatStateOf(settings.threads.toFloat()) }
     var opacityDraft by remember(settings.overlayOpacity) { mutableFloatStateOf(settings.overlayOpacity) }
@@ -1715,6 +1813,7 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
             icon = Icons.Rounded.Speed,
             title = s.secSpeedEngine,
             summary = "${settings.threads}T • ${if (settings.maxConcurrent == 0) "∞" else "${settings.maxConcurrent}"} • $speedLabel",
+            skin = skin,
             expanded = openSection == 0,
             onToggle = { openSection = if (openSection == 0) -1 else 0 }
         ) {
@@ -1743,10 +1842,11 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 listOf(0 to "∞", 500 to "500K", 1024 to "1M", 2048 to "2M", 5120 to "5M").forEach { (kbps, lbl) ->
-                    FilterChip(
+                    MinisChip(
                         selected = settings.speedLimitKbps == kbps,
-                        onClick = { SdmPrefs.update { it.copy(speedLimitKbps = kbps) } },
-                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                        label = lbl,
+                        skin = skin,
+                        onClick = { SdmPrefs.update { it.copy(speedLimitKbps = kbps) } }
                     )
                 }
             }
@@ -1761,21 +1861,22 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 listOf(0, 1, 2, 3, 4).forEach { count ->
-                    FilterChip(
+                    MinisChip(
                         selected = settings.maxConcurrent == count,
-                        onClick = { SdmPrefs.update { it.copy(maxConcurrent = count) } },
-                        label = { Text(if (count == 0) "∞" else "$count", style = MaterialTheme.typography.labelSmall) }
+                        label = if (count == 0) "∞" else "$count",
+                        skin = skin,
+                        onClick = { SdmPrefs.update { it.copy(maxConcurrent = count) } }
                     )
                 }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(s.slowRescue, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                Switch(checked = settings.autoRescue, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoRescue = v) } })
+                MinisSwitch(checked = settings.autoRescue, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoRescue = v) } })
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(s.wifiOnlyLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                Switch(checked = settings.wifiOnly, onCheckedChange = { v -> SdmPrefs.update { it.copy(wifiOnly = v) } })
+                MinisSwitch(checked = settings.wifiOnly, onCheckedChange = { v -> SdmPrefs.update { it.copy(wifiOnly = v) } })
             }
         }
 
@@ -1784,20 +1885,21 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
             icon = Icons.Rounded.Folder,
             title = s.secStorageSchedule,
             summary = "${if (settings.autoCategorize) "Auto-Sort" else "Single Folder"} • ${if (settings.scheduleEnabled) "%02d:00".format(settings.scheduleStartHour) else "Instant"}",
+            skin = skin,
             expanded = openSection == 1,
             onToggle = { openSection = if (openSection == 1) -1 else 1 }
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(s.autoCategorizeLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                Switch(checked = settings.autoCategorize, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoCategorize = v) } })
+                MinisSwitch(checked = settings.autoCategorize, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoCategorize = v) } })
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(s.lowBatteryPauseLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                Switch(checked = settings.pauseOnLowBattery, onCheckedChange = { v -> SdmPrefs.update { it.copy(pauseOnLowBattery = v) } })
+                MinisSwitch(checked = settings.pauseOnLowBattery, onCheckedChange = { v -> SdmPrefs.update { it.copy(pauseOnLowBattery = v) } })
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(s.schedulerLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                Switch(checked = settings.scheduleEnabled, onCheckedChange = { v -> SdmPrefs.update { it.copy(scheduleEnabled = v) } })
+                MinisSwitch(checked = settings.scheduleEnabled, onCheckedChange = { v -> SdmPrefs.update { it.copy(scheduleEnabled = v) } })
             }
             AnimatedVisibility(visible = settings.scheduleEnabled) {
                 Row(
@@ -1805,10 +1907,11 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf(0, 1, 2, 3, 22, 23).forEach { hr ->
-                        FilterChip(
+                        MinisChip(
                             selected = settings.scheduleStartHour == hr,
-                            onClick = { SdmPrefs.update { it.copy(scheduleStartHour = hr) } },
-                            label = { Text("%02d:00".format(hr), style = MaterialTheme.typography.labelSmall) }
+                            label = "%02d:00".format(hr),
+                            skin = skin,
+                            onClick = { SdmPrefs.update { it.copy(scheduleStartHour = hr) } }
                         )
                     }
                 }
@@ -1820,6 +1923,7 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
             icon = Icons.Rounded.Palette,
             title = s.secAppearance,
             summary = "${settings.windowSkin.label} • ${s.themeLabel(settings.themeMode)}",
+            skin = skin,
             expanded = openSection == 2,
             onToggle = { openSection = if (openSection == 2) -1 else 2 }
         ) {
@@ -1829,10 +1933,11 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 WindowSkin.entries.forEach { skinOpt ->
-                    FilterChip(
+                    MinisChip(
                         selected = settings.windowSkin == skinOpt,
-                        onClick = { SdmPrefs.update { it.copy(windowSkin = skinOpt) } },
-                        label = { Text(skinOpt.label, style = MaterialTheme.typography.labelSmall) }
+                        label = skinOpt.label,
+                        skin = skin,
+                        onClick = { SdmPrefs.update { it.copy(windowSkin = skinOpt) } }
                     )
                 }
             }
@@ -1857,10 +1962,11 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ThemeMode.entries.forEach { mode ->
-                    FilterChip(
+                    MinisChip(
                         selected = settings.themeMode == mode,
-                        onClick = { SdmPrefs.update { it.copy(themeMode = mode) } },
-                        label = { Text(s.themeLabel(mode), style = MaterialTheme.typography.labelSmall) }
+                        label = s.themeLabel(mode),
+                        skin = skin,
+                        onClick = { SdmPrefs.update { it.copy(themeMode = mode) } }
                     )
                 }
             }
@@ -1871,10 +1977,11 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 PaletteStyle.entries.forEach { style ->
-                    FilterChip(
+                    MinisChip(
                         selected = settings.paletteStyle == style,
-                        onClick = { SdmPrefs.update { it.copy(paletteStyle = style) } },
-                        label = { Text(style.label, style = MaterialTheme.typography.labelSmall) }
+                        label = style.label,
+                        skin = skin,
+                        onClick = { SdmPrefs.update { it.copy(paletteStyle = style) } }
                     )
                 }
             }
@@ -1885,10 +1992,11 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 BackgroundStyle.entries.forEach { bg ->
-                    FilterChip(
+                    MinisChip(
                         selected = settings.backgroundStyle == bg,
-                        onClick = { SdmPrefs.update { it.copy(backgroundStyle = bg) } },
-                        label = { Text(s.bgLabel(bg), style = MaterialTheme.typography.labelSmall) }
+                        label = s.bgLabel(bg),
+                        skin = skin,
+                        onClick = { SdmPrefs.update { it.copy(backgroundStyle = bg) } }
                     )
                 }
             }
@@ -1899,12 +2007,13 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
             icon = Icons.Rounded.Public,
             title = s.secBrowserNet,
             summary = "${if (settings.webDarkMode) "Dark Web" else "Light Web"} • ${settings.dnsMode.label}",
+            skin = skin,
             expanded = openSection == 3,
             onToggle = { openSection = if (openSection == 3) -1 else 3 }
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(s.webDarkModeLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                Switch(checked = settings.webDarkMode, onCheckedChange = { v -> SdmPrefs.update { it.copy(webDarkMode = v) } })
+                MinisSwitch(checked = settings.webDarkMode, onCheckedChange = { v -> SdmPrefs.update { it.copy(webDarkMode = v) } })
             }
 
             Text(s.dnsLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
@@ -1913,10 +2022,11 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 DnsMode.entries.forEach { dns ->
-                    FilterChip(
+                    MinisChip(
                         selected = settings.dnsMode == dns,
-                        onClick = { SdmPrefs.update { it.copy(dnsMode = dns) } },
-                        label = { Text(dns.label, style = MaterialTheme.typography.labelSmall) }
+                        label = dns.label,
+                        skin = skin,
+                        onClick = { SdmPrefs.update { it.copy(dnsMode = dns) } }
                     )
                 }
             }
@@ -1956,23 +2066,25 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
             icon = Icons.Rounded.Tune,
             title = s.secSystemUpdates,
             summary = "${settings.language.label} • v${BuildConfig.VERSION_NAME}",
+            skin = skin,
             expanded = openSection == 4,
             onToggle = { openSection = if (openSection == 4) -1 else 4 }
         ) {
             Text(s.languageLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppLanguage.entries.forEach { lang ->
-                    FilterChip(
+                    MinisChip(
                         selected = settings.language == lang,
-                        onClick = { SdmPrefs.update { it.copy(language = lang) } },
-                        label = { Text(lang.label, style = MaterialTheme.typography.labelSmall) }
+                        label = lang.label,
+                        skin = skin,
+                        onClick = { SdmPrefs.update { it.copy(language = lang) } }
                     )
                 }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(s.autoCatchClipboard, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                Switch(checked = settings.autoCatchClipboard, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoCatchClipboard = v) } })
+                MinisSwitch(checked = settings.autoCatchClipboard, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoCatchClipboard = v) } })
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

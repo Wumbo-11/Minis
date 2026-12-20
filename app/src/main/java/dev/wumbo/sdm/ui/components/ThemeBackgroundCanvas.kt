@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -46,6 +47,7 @@ fun ThemeBackgroundCanvas(
         }
     }
 
+    key(style, isDark, isAmoled) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -208,6 +210,7 @@ fun ThemeBackgroundCanvas(
                 }
             }
     )
+    }
 }
 
 private fun DrawScope.drawWaveCached(

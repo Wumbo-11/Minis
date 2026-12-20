@@ -7,7 +7,6 @@ import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.RadarItem
 import dev.wumbo.sdm.data.RadarStore
 import dev.wumbo.sdm.service.DownloadService
-import kotlin.concurrent.thread
 
 object LinkCatcher {
     private val URL_REGEX = Regex("(https?://[^\\s\"'<>]+|magnet:\\?xt=[^\\s\"'<>]+)", RegexOption.IGNORE_CASE)
@@ -67,14 +66,7 @@ object LinkCatcher {
         }
 
         if (MediaExtractor.isSocialOrPageHost(url) && !DOWNLOAD_EXT_REGEX.containsMatchIn(url)) {
-            DownloadService.showOverlay(ctx)
-            thread(name = "sdm-media-extract") {
-                val resolved = MediaExtractor.resolveToRadar(url)
-                if (resolved.size == 1) {
-                    val item = resolved.first()
-                    DownloadService.enqueue(ctx, item.url, cookie = item.cookie, referer = item.referer, ua = item.userAgent, showFloating = true)
-                }
-            }
+            DownloadService.extractAndMaybeEnqueue(ctx, url)
             return true
         }
 

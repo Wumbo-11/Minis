@@ -1,7 +1,9 @@
 package dev.wumbo.sdm.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -24,13 +26,22 @@ import dev.wumbo.sdm.capture.SdmAccessibilityService
 import dev.wumbo.sdm.service.DownloadService
 import dev.wumbo.sdm.ui.components.SdmFloatingCard
 import dev.wumbo.sdm.ui.theme.SdmTheme
+import dev.wumbo.sdm.ui.theme.SystemThemeTracker
 
 class MainActivity : ComponentActivity() {
+    private var launchedOverlayOnCreate = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SystemThemeTracker.sync(resources.configuration)
 
-        // If overlay permission or Accessibility overlay is active, launch the ¼-screen floating window directly!
-        if (Settings.canDrawOverlays(this) || SdmAccessibilityService.isRunning) {
+        val hasOverlay = Settings.canDrawOverlays(this) || SdmAccessibilityService.isRunning
+        val needsNotifPromptOnce = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !getSharedPreferences("sdm_prefs", Context.MODE_PRIVATE).getBoolean("asked_notif_v1", false)
+
+        if (hasOverlay && !needsNotifPromptOnce) {
+            launchedOverlayOnCreate = true
             DownloadService.showOverlay(this)
             finish()
             @Suppress("DEPRECATION")
@@ -38,18 +49,27 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // First-time / no overlay permission yet: show the exact same ¼-screen card as a floating translucent dialog
         setContent {
             SdmTheme {
                 val permLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions()
-                ) { }
+                ) {
+                    if (Settings.canDrawOverlays(this@MainActivity) || SdmAccessibilityService.isRunning) {
+                        launchedOverlayOnCreate = true
+                        DownloadService.showOverlay(this@MainActivity)
+                        finish()
+                        @Suppress("DEPRECATION")
+                        overridePendingTransition(0, 0)
+                    }
+                }
 
                 LaunchedEffect(Unit) {
                     val needed = mutableListOf<String>()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                     ) {
+                        getSharedPreferences("sdm_prefs", Context.MODE_PRIVATE)
+                            .edit().putBoolean("asked_notif_v1", true).apply()
                         needed += Manifest.permission.POST_NOTIFICATIONS
                     }
                     if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
@@ -60,28 +80,54 @@ class MainActivity : ComponentActivity() {
                     if (needed.isNotEmpty()) permLauncher.launch(needed.toTypedArray())
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.28f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { finish() },
-                    contentAlignment = Alignment.Center
-                ) {
+                if (hasOverlay) {
+                    Box(modifier = Modifier.fillMaxSize())
+                } else {
                     Box(
-                        modifier = Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { /* consume clicks inside card */ }
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.28f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { finish() },
+                        contentAlignment = Alignment.Center
                     ) {
-                        SdmFloatingCard(
-                            showOverlayControls = false
-                        )
+                        Box(
+                            modifier = Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { /* consume clicks inside card */ }
+                        ) {
+                            SdmFloatingCard(
+                                showOverlayControls = false
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        SystemThemeTracker.sync(resources.configuration)
+        if (!launchedOverlayOnCreate && (Settings.canDrawOverlays(this) || SdmAccessibilityService.isRunning)) {
+            val waitingNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                !getSharedPreferences("sdm_prefs", Context.MODE_PRIVATE).getBoolean("asked_notif_v1", false)
+            if (!waitingNotif) {
+                launchedOverlayOnCreate = true
+                DownloadService.showOverlay(this)
+                finish()
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        SystemThemeTracker.sync(newConfig)
     }
 }
