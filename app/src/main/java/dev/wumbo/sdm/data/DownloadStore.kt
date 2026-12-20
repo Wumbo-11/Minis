@@ -79,7 +79,10 @@ object DownloadStore {
     }
 
     fun showOverlay(taskId: Long? = null, minimized: Boolean = false) {
-        if (taskId != null) _selectedOverlayTaskId.value = taskId
+        if (taskId != null) {
+            _selectedOverlayTaskId.value = taskId
+            _selectedTabIndex.value = 1
+        }
         _overlayMinimized.value = minimized
         _overlayVisible.value = true
     }

@@ -1058,6 +1058,11 @@ fun EmbeddedSnifferBrowser(
                                             if (view != null) applyWebDarkMode(view, webDarkEnabled)
                                         }
 
+                                        override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                            view?.evaluateJavascript(AdBlockEngine.COSMETIC_JS, null)
+                                            if (view != null) applyWebDarkMode(view, webDarkEnabled)
+                                        }
+
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             if (url != null) {
                                                 val navigatedToNewPage = url != currentPageUrl

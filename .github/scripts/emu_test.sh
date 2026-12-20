@@ -155,6 +155,37 @@ adb shell input tap "$A2X" "$A2Y"
 sleep 0.8
 adb exec-out screencap -p > emu-report/06-appearance-skins-dark.png
 
+# Tap Win 7 Aero (~x=298dp, y=288dp from card top)
+W7_XY=$(python3 -c "s=${SCALE}; print(int(${CX1} + 298*s), int(${CY1} + 288*s))")
+read -r W7X W7Y <<<"$W7_XY"
+adb shell input tap "$W7X" "$W7Y"
+sleep 0.9
+adb exec-out screencap -p > emu-report/06b-skin-win7-aero.png
+
+# Scroll chip strip left to expose Win XP & Hacker CRT, then tap Hacker CRT (rightmost) & Win XP
+SW_Y=$(python3 -c "s=${SCALE}; print(int(${CY1} + 288*s))")
+adb shell input swipe $((CX2 - 150)) "$SW_Y" $((CX1 + 120)) "$SW_Y" 250
+sleep 0.6
+CRT_XY=$(python3 -c "s=${SCALE}; print(int(${CX1} + 338*s), int(${CY1} + 288*s))")
+read -r CRTX CRTY <<<"$CRT_XY"
+adb shell input tap "$CRTX" "$CRTY"
+sleep 0.9
+adb exec-out screencap -p > emu-report/06c-skin-hacker-crt.png
+
+XP_XY=$(python3 -c "s=${SCALE}; print(int(${CX1} + 230*s), int(${CY1} + 288*s))")
+read -r XPX XPY <<<"$XP_XY"
+adb shell input tap "$XPX" "$XPY"
+sleep 0.9
+adb exec-out screencap -p > emu-report/06d-skin-win-xp.png
+
+# Scroll chip strip back right and restore Modern
+adb shell input swipe $((CX1 + 120)) "$SW_Y" $((CX2 - 120)) "$SW_Y" 250
+sleep 0.6
+MOD_XY=$(python3 -c "s=${SCALE}; print(int(${CX1} + 58*s), int(${CY1} + 288*s))")
+read -r MX0 MY0 <<<"$MOD_XY"
+adb shell input tap "$MX0" "$MY0"
+sleep 0.6
+
 echo "=== 7. Testing Browser Tab (Minis) in Dark Mode ==="
 BR_XY=$(python3 -c "s=${SCALE}; print(int(${CX1} + 44*s), int(${CY1} + 26*s))")
 read -r BX BY <<<"$BR_XY"
