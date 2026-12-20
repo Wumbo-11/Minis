@@ -50,8 +50,16 @@ tap_node() {
 wait_for_node() {
   local mode="$1"
   local query="$2"
-  for i in $(seq 1 18); do
+  for i in $(seq 1 25); do
     dump_ui
+    # Auto-dismiss cold-boot "System UI isn't responding" dialog on software-GPU emulator
+    if coords=$(find_center text "Wait" 2>/dev/null); then
+      read -r wx wy _ _ <<<"$coords"
+      echo "Dismissing ANR dialog via Wait ($wx, $wy)"
+      adb shell input tap "$wx" "$wy"
+      sleep 1
+      dump_ui
+    fi
     if find_center "$mode" "$query" >/dev/null 2>&1; then
       return 0
     fi
@@ -81,8 +89,10 @@ adb exec-out screencap -p > emu-report/01-main-launch.png
 cp emu-report/ui_tmp.xml emu-report/ui_01_main.xml
 
 echo "=== 4. Testing Minimize -> Green Floating Pill (Floating Hijau) ==="
+adb shell dumpsys window windows | grep -E "Window #|dev\.wumbo\.sdm|mFrame" > emu-report/windows_card.txt || true
 tap_node desc "Minimize"
 sleep 1.5
+adb shell dumpsys window windows | grep -E "Window #|dev\.wumbo\.sdm|mFrame" > emu-report/windows_pill.txt || true
 if ! wait_for_node desc "FloatingPill"; then
   echo "ERROR: FloatingPill (floating hijau) did not appear after minimize!"
   adb exec-out screencap -p > emu-report/02-pill-missing.png
