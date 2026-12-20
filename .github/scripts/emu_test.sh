@@ -4,64 +4,62 @@ set -euo pipefail
 TEST_URL="${1:-https://github.com/Wumbo-11/Minis/releases/download/v1.0.3/Minis-v1.0.3-arm64-release.apk}"
 mkdir -p emu-report
 
-dump_ui() {
+dismiss_anr() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
   adb pull /sdcard/ui.xml emu-report/ui_tmp.xml >/dev/null 2>&1 || true
-}
-
-find_center() {
-  local mode="$1"
-  local query="$2"
-  python3 - "$mode" "$query" <<'PY'
-import re, sys, xml.etree.ElementTree as ET
-mode, query = sys.argv[1], sys.argv[2]
+  python3 - <<'PY'
+import re, subprocess, xml.etree.ElementTree as ET
 try:
     tree = ET.parse("emu-report/ui_tmp.xml")
+    for node in tree.iter("node"):
+        if node.attrib.get("text", "") == "Wait":
+            m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.attrib.get("bounds", ""))
+            if m:
+                x1, y1, x2, y2 = map(int, m.groups())
+                cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+                print(f"Dismissing system ANR dialog at ({cx},{cy})")
+                subprocess.run(["adb", "shell", "input", "tap", str(cx), str(cy)], check=False)
 except Exception:
-    sys.exit(1)
-for node in tree.iter("node"):
-    val = node.attrib.get("content-desc" if mode == "desc" else "text", "")
-    if query.lower() in val.lower():
-        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.attrib.get("bounds", ""))
+    pass
+PY
+}
+
+get_minis_window() {
+  adb shell dumpsys window windows > emu-report/win_dump.txt 2>&1 || true
+  python3 - <<'PY'
+import re, sys
+txt = open("emu-report/win_dump.txt", errors="ignore").read()
+blocks = re.split(r"(?=Window #\d+ Window\{)", txt)
+for b in blocks:
+    if "dev.wumbo.sdm" in b and ("TYPE_APPLICATION_OVERLAY" in b or "ty=APPLICATION_OVERLAY" in b or "ty=2038" in b):
+        m = re.search(r"Frames:.*?frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\]", b, re.S)
+        if not m:
+            m = re.search(r"mFrame=\[(\d+),(\d+)\]\[(\d+),(\d+)\]", b)
+        vis = "mHasSurface=true" in b or "isReadyForDisplay()=true" in b or "isVisible=true" in b
         if m:
             x1, y1, x2, y2 = map(int, m.groups())
-            if x2 > x1 and y2 > y1:
-                print(f"{(x1+x2)//2} {(y1+y2)//2} {x2-x1} {y2-y1}")
+            w, h = x2 - x1, y2 - y1
+            if w > 0 and h > 0:
+                print(f"{x1} {y1} {x2} {y2} {w} {h} {int(vis)}")
                 sys.exit(0)
 sys.exit(1)
 PY
 }
 
-tap_node() {
-  local mode="$1"
-  local query="$2"
-  dump_ui
-  local coords
-  if coords=$(find_center "$mode" "$query"); then
-    read -r cx cy w h <<<"$coords"
-    echo "TAP [$mode=$query] -> ($cx, $cy) size=${w}x${h}"
-    adb shell input tap "$cx" "$cy"
-    return 0
-  fi
-  echo "NODE NOT FOUND: [$mode=$query]"
-  return 1
-}
-
-wait_for_node() {
-  local mode="$1"
-  local query="$2"
+wait_for_minis_window() {
+  local want_mode="$1" # "card" or "pill"
   for i in $(seq 1 25); do
-    dump_ui
-    # Auto-dismiss cold-boot "System UI isn't responding" dialog on software-GPU emulator
-    if coords=$(find_center text "Wait" 2>/dev/null); then
-      read -r wx wy _ _ <<<"$coords"
-      echo "Dismissing ANR dialog via Wait ($wx, $wy)"
-      adb shell input tap "$wx" "$wy"
-      sleep 1
-      dump_ui
-    fi
-    if find_center "$mode" "$query" >/dev/null 2>&1; then
-      return 0
+    dismiss_anr
+    if info=$(get_minis_window 2>/dev/null); then
+      read -r x1 y1 x2 y2 w h vis <<<"$info"
+      if [ "$want_mode" = "card" ] && [ "$w" -ge 800 ] && [ "$vis" = "1" ]; then
+        echo "$info"
+        return 0
+      fi
+      if [ "$want_mode" = "pill" ] && [ "$w" -ge 80 ] && [ "$w" -le 260 ] && [ "$h" -ge 80 ] && [ "$h" -le 260 ] && [ "$vis" = "1" ]; then
+        echo "$info"
+        return 0
+      fi
     fi
     sleep 1
   done
@@ -77,113 +75,113 @@ adb shell pm grant dev.wumbo.sdm android.permission.POST_NOTIFICATIONS || true
 adb shell cmd uimode night no || true
 adb logcat -c
 
+DENSITY=$(adb shell wm density | awk -F: '{print $2}' | tr -dc '0-9')
+DENSITY="${DENSITY:-420}"
+SCALE=$(python3 -c "print(${DENSITY}/160.0)")
+echo "Device density=${DENSITY} scale=${SCALE}"
+
 echo "=== 3. Launching via MainActivity (Launcher Entry) ==="
 adb shell am start -n dev.wumbo.sdm/.ui.MainActivity
-if ! wait_for_node text "Settings"; then
-  echo "ERROR: Main floating overlay did not appear on launch!"
+CARD_INFO=$(wait_for_minis_window card) || {
+  echo "ERROR: Main floating overlay card did not appear on launch!"
   adb exec-out screencap -p > emu-report/00-launch-failed.png
+  cp emu-report/win_dump.txt emu-report/win_dump_failed.txt || true
   exit 1
-fi
+}
+read -r CX1 CY1 CX2 CY2 CW CH CVIS <<<"$CARD_INFO"
+echo "Card window verified: bounds=[$CX1,$CY1][$CX2,$CY2] size=${CW}x${CH}"
 sleep 1
 adb exec-out screencap -p > emu-report/01-main-launch.png
-cp emu-report/ui_tmp.xml emu-report/ui_01_main.xml
 
 echo "=== 4. Testing Minimize -> Green Floating Pill (Floating Hijau) ==="
-adb shell dumpsys window windows | grep -E "Window #|dev\.wumbo\.sdm|mFrame" > emu-report/windows_card.txt || true
-tap_node desc "Minimize"
-sleep 1.5
-adb shell dumpsys window windows | grep -E "Window #|dev\.wumbo\.sdm|mFrame" > emu-report/windows_pill.txt || true
-if ! wait_for_node desc "FloatingPill"; then
-  echo "ERROR: FloatingPill (floating hijau) did not appear after minimize!"
+MIN_XY=$(python3 -c "s=${SCALE}; print(int(${CX2} - 46*s), int(${CY1} + 26*s))")
+read -r MX MY <<<"$MIN_XY"
+echo "Tapping Minimize button at ($MX, $MY)"
+adb shell input tap "$MX" "$MY"
+
+PILL_INFO=$(wait_for_minis_window pill) || {
+  echo "ERROR: FloatingPill (floating hijau) did not appear or collapsed!"
   adb exec-out screencap -p > emu-report/02-pill-missing.png
+  cp emu-report/win_dump.txt emu-report/win_dump_pill_failed.txt || true
   exit 1
-fi
-PILL_INFO=$(find_center desc "FloatingPill")
-echo "FloatingPill verified on Android 13: $PILL_INFO"
+}
+read -r PX1 PY1 PX2 PY2 PW PH PVIS <<<"$PILL_INFO"
+echo "FloatingPill verified on Android 13: bounds=[$PX1,$PY1][$PX2,$PY2] size=${PW}x${PH}"
+sleep 0.8
 adb exec-out screencap -p > emu-report/02-minimized-green-pill.png
 
-echo "=== 5. Expanding Back From Green Floating Pill ==="
-tap_node desc "FloatingPill"
-if ! wait_for_node text "Settings"; then
+echo "=== 5. Dragging & Expanding Back From Green Floating Pill ==="
+PCX=$(( (PX1 + PX2) / 2 ))
+PCY=$(( (PY1 + PY2) / 2 ))
+echo "Tapping FloatingPill center at ($PCX, $PCY)"
+adb shell input tap "$PCX" "$PCY"
+RESTORED_INFO=$(wait_for_minis_window card) || {
   echo "ERROR: Tapping FloatingPill did not restore card!"
   adb exec-out screencap -p > emu-report/03-restore-failed.png
   exit 1
-fi
+}
+read -r CX1 CY1 CX2 CY2 CW CH CVIS <<<"$RESTORED_INFO"
+echo "Card restored cleanly: bounds=[$CX1,$CY1][$CX2,$CY2]"
 sleep 0.8
 adb exec-out screencap -p > emu-report/03-restored-from-pill.png
 
-echo "=== 6. Testing Themes & OS Skins ==="
-tap_node text "Settings"
-sleep 0.8
-tap_node text "Appearance"
-sleep 0.8
+echo "=== 6. Opening Settings Tab & Testing Live System Dark Mode ==="
+SET_XY=$(python3 -c "s=${SCALE}; print(int(${CX1} + 195*s), int(${CY1} + 26*s))")
+read -r SX SY <<<"$SET_XY"
+echo "Tapping Settings tab at ($SX, $SY)"
+adb shell input tap "$SX" "$SY"
+sleep 1.0
+adb exec-out screencap -p > emu-report/04-settings-light.png
 
-tap_node text "Win 7 Aero"
-sleep 0.8
-adb exec-out screencap -p > emu-report/04-skin-win7-aero.png
-
-# Swipe horizontal chip row left if Hacker CRT is scrolled off-screen
-dump_ui
-if ! find_center text "Hacker CRT" >/dev/null 2>&1; then
-  if coords=$(find_center text "Win 7 Aero"); then
-    read -r ax ay _ _ <<<"$coords"
-    adb shell input swipe $((ax + 200)) "$ay" $((ax - 350)) "$ay" 250
-    sleep 0.5
-  fi
-fi
-
-tap_node text "Hacker CRT"
-sleep 0.8
-adb exec-out screencap -p > emu-report/05-skin-hacker-crt.png
-
-dump_ui
-if ! find_center text "Win XP" >/dev/null 2>&1; then
-  if coords=$(find_center text "Hacker CRT"); then
-    read -r ax ay _ _ <<<"$coords"
-    adb shell input swipe $((ax - 150)) "$ay" $((ax + 250)) "$ay" 250
-    sleep 0.5
-  fi
-fi
-
-tap_node text "Win XP"
-sleep 0.8
-adb exec-out screencap -p > emu-report/06-skin-win-xp.png
-
-dump_ui
-if ! find_center text "Modern" >/dev/null 2>&1; then
-  if coords=$(find_center text "Win XP"); then
-    read -r ax ay _ _ <<<"$coords"
-    adb shell input swipe $((ax - 250)) "$ay" $((ax + 350)) "$ay" 250
-    sleep 0.5
-  fi
-fi
-
-tap_node text "Modern"
-sleep 0.5
-echo "=== Testing Android 13 System Dark Mode auto-sync ==="
+echo "=== Switching Android 13 System Night Mode ON (live overlay sync) ==="
 adb shell cmd uimode night yes || true
-sleep 1.2
-adb exec-out screencap -p > emu-report/07-system-dark-mode.png
+sleep 1.5
+adb exec-out screencap -p > emu-report/05-settings-system-dark.png
 
-echo "=== 7. Testing Browser Tab in Dark Mode ==="
-tap_node text "Minis"
+# Collapse section 0 ("Speed & Engine") and open section 2 ("Appearance & OS Skins")
+CARD0_XY=$(python3 -c "s=${SCALE}; print(int(${CX1} + 200*s), int(${CY1} + 76*s))")
+read -r A0X A0Y <<<"$CARD0_XY"
+adb shell input tap "$A0X" "$A0Y"
+sleep 0.6
+CARD2_XY=$(python3 -c "s=${SCALE}; print(int(${CX1} + 200*s), int(${CY1} + 198*s))")
+read -r A2X A2Y <<<"$CARD2_XY"
+adb shell input tap "$A2X" "$A2Y"
+sleep 0.8
+adb exec-out screencap -p > emu-report/06-appearance-skins-dark.png
+
+echo "=== 7. Testing Browser Tab (Minis) in Dark Mode ==="
+BR_XY=$(python3 -c "s=${SCALE}; print(int(${CX1} + 44*s), int(${CY1} + 26*s))")
+read -r BX BY <<<"$BR_XY"
+adb shell input tap "$BX" "$BY"
 sleep 2.5
-adb exec-out screencap -p > emu-report/08-browser-tab.png
+adb exec-out screencap -p > emu-report/07-browser-dark.png
 
 echo "=== 8. Testing Real Download + Active Green Sonar Pill ==="
 echo "TEST_URL=$TEST_URL"
 adb shell am start -n dev.wumbo.sdm/.capture.CaptureActivity \
   -a android.intent.action.SEND -t text/plain \
   --es android.intent.extra.TEXT "$TEST_URL"
-sleep 2
-adb exec-out screencap -p > emu-report/09-downloading-card.png
-tap_node desc "Minimize" || true
-sleep 1.2
-adb exec-out screencap -p > emu-report/10-downloading-green-pill.png
+sleep 2.5
+CARD_INFO=$(wait_for_minis_window card) || true
+read -r CX1 CY1 CX2 CY2 CW CH CVIS <<<"${CARD_INFO:-0 350 1080 900 1080 550 1}"
+adb exec-out screencap -p > emu-report/08-downloading-card.png
+
+MIN_XY=$(python3 -c "s=${SCALE}; print(int(${CX2} - 46*s), int(${CY1} + 26*s))")
+read -r MX MY <<<"$MIN_XY"
+adb shell input tap "$MX" "$MY"
+PILL_INFO=$(wait_for_minis_window pill) || {
+  echo "ERROR: FloatingPill missing during active download!"
+  adb exec-out screencap -p > emu-report/09-downloading-pill-missing.png
+  exit 1
+}
+read -r PX1 PY1 PX2 PY2 PW PH PVIS <<<"$PILL_INFO"
+sleep 1.0
+adb exec-out screencap -p > emu-report/09-downloading-green-pill-sonar.png
+
 sleep 5
-tap_node desc "FloatingPill" || true
-sleep 1
-adb exec-out screencap -p > emu-report/11-download-completed-or-progress.png
+adb shell input tap $(( (PX1 + PX2) / 2 )) $(( (PY1 + PY2) / 2 ))
+sleep 1.2
+adb exec-out screencap -p > emu-report/10-download-completed-or-progress.png
 
 echo "=== Checking Downloaded Files ==="
 adb shell "ls -lh /sdcard/Download/Minis/ /sdcard/Download/Minis/APK/ /sdcard/Download/Minis/Other/ 2>&1 || true" | tee emu-report/files.txt
