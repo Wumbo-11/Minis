@@ -4,6 +4,11 @@ set -euo pipefail
 TEST_URL="${1:-https://github.com/Wumbo-11/Minis/releases/download/v1.0.3/Minis-v1.0.3-arm64-release.apk}"
 mkdir -p emu-report
 
+capture_logs() {
+  adb logcat -d -v time | grep -E "dev\.wumbo\.sdm|AndroidRuntime|FATAL|ForegroundServiceStartNotAllowedException|IncorrectContextUseViolation|IdmEngine|DownloadService" > emu-report/logcat.txt || true
+}
+trap capture_logs EXIT
+
 dismiss_anr() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
   adb pull /sdcard/ui.xml emu-report/ui_tmp.xml >/dev/null 2>&1 || true
@@ -90,11 +95,12 @@ CARD_INFO=$(wait_for_minis_window card) || {
 }
 read -r CX1 CY1 CX2 CY2 CW CH CVIS <<<"$CARD_INFO"
 echo "Card window verified: bounds=[$CX1,$CY1][$CX2,$CY2] size=${CW}x${CH}"
-sleep 1
+# Allow Debug APK first-frame ART JIT + SwiftShader draw to finish on cold boot
+sleep 8
 adb exec-out screencap -p > emu-report/01-main-launch.png
 
 echo "=== 4. Testing Minimize -> Green Floating Pill (Floating Hijau) ==="
-MIN_XY=$(python3 -c "s=${SCALE}; print(int(${CX2} - 46*s), int(${CY1} + 26*s))")
+MIN_XY=$(python3 -c "s=${SCALE}; print(int(${CX2} - 53*s), int(${CY1} + 25*s))")
 read -r MX MY <<<"$MIN_XY"
 echo "Tapping Minimize button at ($MX, $MY)"
 adb shell input tap "$MX" "$MY"
@@ -166,7 +172,7 @@ CARD_INFO=$(wait_for_minis_window card) || true
 read -r CX1 CY1 CX2 CY2 CW CH CVIS <<<"${CARD_INFO:-0 350 1080 900 1080 550 1}"
 adb exec-out screencap -p > emu-report/08-downloading-card.png
 
-MIN_XY=$(python3 -c "s=${SCALE}; print(int(${CX2} - 46*s), int(${CY1} + 26*s))")
+MIN_XY=$(python3 -c "s=${SCALE}; print(int(${CX2} - 53*s), int(${CY1} + 25*s))")
 read -r MX MY <<<"$MIN_XY"
 adb shell input tap "$MX" "$MY"
 PILL_INFO=$(wait_for_minis_window pill) || {
